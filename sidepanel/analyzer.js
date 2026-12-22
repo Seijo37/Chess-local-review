@@ -50,13 +50,13 @@ const OPENINGS_DB = [
 ];
 
 export const CLASSIFICATION_META = {
-  book: { label: 'Llibre', short: 'L', color: '#c8a256', bg: 'rgba(200, 162, 86, 0.16)', symbol: '📖' },
-  best: { label: 'Millor', short: '★', color: '#6dbb5b', bg: 'rgba(109, 187, 91, 0.18)', symbol: '★' },
-  excellent: { label: 'Excel·lent', short: '!', color: '#8cc973', bg: 'rgba(140, 201, 115, 0.15)', symbol: '✓' },
-  good: { label: 'Bona', short: '·', color: '#a8b3a1', bg: 'rgba(168, 179, 161, 0.14)', symbol: '•' },
-  inaccuracy: { label: 'Imprecisió', short: '?!', color: '#e6b84c', bg: 'rgba(230, 184, 76, 0.18)', symbol: '?!' },
-  mistake: { label: 'Error', short: '?', color: '#e58a42', bg: 'rgba(229, 138, 66, 0.18)', symbol: '?' },
-  blunder: { label: 'Pifiada', short: '??', color: '#e0574f', bg: 'rgba(224, 87, 79, 0.20)', symbol: '??' }
+  book: { label: 'Llibre', short: 'L', color: '#a88865', bg: 'rgba(168, 136, 101, 0.18)', symbol: '📖' },
+  best: { label: 'Millor', short: '★', color: '#96bc4b', bg: 'rgba(150, 188, 75, 0.18)', symbol: '★' },
+  excellent: { label: 'Excel·lent', short: '!', color: '#96bc4b', bg: 'rgba(150, 188, 75, 0.14)', symbol: '✓' },
+  good: { label: 'Bona', short: '·', color: '#95af8a', bg: 'rgba(149, 175, 138, 0.14)', symbol: '•' },
+  inaccuracy: { label: 'Imprecisió', short: '?!', color: '#f7c631', bg: 'rgba(247, 198, 49, 0.18)', symbol: '?!' },
+  mistake: { label: 'Error', short: '?', color: '#ffa459', bg: 'rgba(255, 164, 89, 0.18)', symbol: '?' },
+  blunder: { label: 'Pifiada', short: '??', color: '#fa412d', bg: 'rgba(250, 65, 45, 0.20)', symbol: '??' }
 };
 
 /**

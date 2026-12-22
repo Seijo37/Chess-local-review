@@ -69,7 +69,7 @@ function renderBoard() {
   const parts = [];
   parts.push(`<defs>
     <marker id="bestArrowHead" markerWidth="6" markerHeight="6" refX="4.5" refY="3" orient="auto">
-      <path d="M0,0 L6,3 L0,6 Z" fill="#6dbb5b" fill-opacity="0.92" />
+      <path d="M0,0 L6,3 L0,6 Z" fill="#81b64c" fill-opacity="0.94" />
     </marker>
   </defs>`);
 
@@ -117,7 +117,7 @@ function renderBoard() {
     const a = squareToCoords(move.bestMoveFrom, state.flipped);
     const b = squareToCoords(move.bestMoveTo, state.flipped);
     parts.push(
-      `<line x1="${a.x + 20}" y1="${a.y + 20}" x2="${b.x + 20}" y2="${b.y + 20}" stroke="#6dbb5b" stroke-width="5.5" stroke-linecap="round" stroke-opacity="0.88" marker-end="url(#bestArrowHead)" />`
+      `<line x1="${a.x + 20}" y1="${a.y + 20}" x2="${b.x + 20}" y2="${b.y + 20}" stroke="#81b64c" stroke-width="5.5" stroke-linecap="round" stroke-opacity="0.9" marker-end="url(#bestArrowHead)" />`
     );
   }
 
@@ -165,9 +165,9 @@ function renderMoveCard() {
   if (!state.review) return;
   if (state.currentPly === 0) {
     $('moveBadge').textContent = 'INICI';
-    $('moveBadge').style.color = '#c8a256';
-    $('moveBadge').style.borderColor = '#3a3228';
-    $('moveBadge').style.background = '#171411';
+    $('moveBadge').style.color = '#81b64c';
+    $('moveBadge').style.borderColor = '#3d3a36';
+    $('moveBadge').style.background = '#21201d';
     $('moveSanTitle').textContent = 'Posició inicial';
     $('moveEvalPill').textContent = formatEval(state.review.initialEval);
     $('moveComment').textContent = state.review.openingName
@@ -227,11 +227,11 @@ function renderChart() {
     .join('');
 
   svg.innerHTML = `
-    <line x1="0" y1="${midY}" x2="${W}" y2="${midY}" stroke="#4a4034" stroke-dasharray="3 3" stroke-width="1" />
-    <polygon points="${areaPoints}" fill="rgba(232, 217, 190, 0.25)" />
-    <polyline points="${linePoints}" fill="none" stroke="#c8a256" stroke-width="1.8" />
+    <line x1="0" y1="${midY}" x2="${W}" y2="${midY}" stroke="#4a4844" stroke-dasharray="3 3" stroke-width="1" />
+    <polygon points="${areaPoints}" fill="rgba(238, 238, 210, 0.26)" />
+    <polyline points="${linePoints}" fill="none" stroke="#81b64c" stroke-width="1.9" />
     ${markers}
-    <line x1="${curX.toFixed(1)}" y1="0" x2="${curX.toFixed(1)}" y2="${H}" stroke="#ffffff" stroke-width="1.2" stroke-opacity="0.7" />
+    <line x1="${curX.toFixed(1)}" y1="0" x2="${curX.toFixed(1)}" y2="${H}" stroke="#ffffff" stroke-width="1.3" stroke-opacity="0.75" />
   `;
 
   svg.onclick = (e) => {

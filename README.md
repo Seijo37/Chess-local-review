@@ -1,28 +1,108 @@
-# Chess Local Review
+# ♟️ Chess Local Review
 
-Extensió personal per a Google Chrome / Microsoft Edge (**Manifest V3**) que analitza partides **acabades** de Chess.com de manera **100% local** amb **Stockfish 19 Lite WASM** (`~1,8 MB`, sense servidors externs ni subscripcions).
+Extensió personal per a **Google Chrome** i **Microsoft Edge** (**Manifest V3**) que permet revisar partides **acabades** de Chess.com **100% en local**, sense subscripcions, sense API keys i sense enviar dades a servidors externs.
 
-## Característiques
-- **100% Local i sense API keys:** El motor Stockfish 19 WASM i `chess.js` s'executen directament dins del navegador en un Web Worker.
-- **Respectuós amb el Fair Play:** El lector (`content/chesscom-reader.js`) bloqueja l'anàlisi si detecta que la partida encara està en curs.
-- **3 maneres d'entrar una partida:**
-  1. **Pestanya actual** (llegeix una partida acabada de Chess.com).
-  2. **Les meves partides** (API pública oficial `api.chess.com/pub/player/<usuari>/games/archives`).
-  3. **PGN manual**.
-- **Resum estil *Game Review*:** Precisió (%) per a Blanques i Negres, classificació (`Llibre`, `Millor`, `Excel·lent`, `Bona`, `Imprecisió`, `Error`, `Pifiada`), tauler SVG interactiu amb fletxa verda de millor jugada, barra d'avaluació, gràfic clicable i navegació per teclat (`←`, `→`, `Home`, `End`).
+Funciona amb **Stockfish 19 Lite WASM** (`~1,85 MB`, single-threaded) executat directament dins d'un Web Worker al navegador.
 
-## Instal·lació (mode desenvolupador)
-1. Obre `chrome://extensions` (o `edge://extensions`).
-2. Activa **Developer mode** (dalt a la dreta).
-3. Fes clic a **Load unpacked**.
-4. Selecciona la carpeta:
-   `D:\Programació\Idees_Apps\chess-local-review`
-5. Fixa la icona de **Chess Local Review** a la barra d'extensions i fes-hi clic per obrir el *Side Panel*.
+---
 
-## Estructura
-- `manifest.json` — Configuració MV3 amb `sidePanel` i CSP `'wasm-unsafe-eval'`.
-- `service-worker.js` — Obertura del Side Panel i pont de missatges cap a la pestanya activa.
-- `content/chesscom-reader.js` — Lector de només lectura amb protecció de Fair Play.
-- `sidepanel/` — Interfície Dark Academia (`index.html`, `styles.css`, `app.js`) i motor d'anàlisi (`analyzer.js`).
-- `vendor/` — `stockfish.js`, `stockfish.wasm` (Stockfish 19 Lite single-threaded) i `chess.js` 1.4.0.
-- `icons/` — Icones PNG 16×16, 48×48 i 128×128.
+## ✨ Característiques principals
+
+- **Anàlisi 100% local:** El motor **Stockfish 19 Lite WASM** i `chess.js` v1.4.0 corren íntegrament al teu ordinador dins del *Side Panel* del navegador.
+- **Respectuós amb el Fair Play:** El content script (`content/chesscom-reader.js`) **bloqueja l'anàlisi** si detecta que la partida encara està en curs. Pensat exclusivament per revisar partides ja finalitzades.
+- **Estètica nativa de Chess.com:** Interfície en *dark mode* oficial (`#302e2b` / `#262421` / `#81b64c`), tauler clàssic verd i crema (`#eeeed2` / `#769656`) i peces vectorials SVG clàssiques (sense dependència de fonts Unicode).
+- **3 maneres d'importar una partida:**
+  1. **Pestanya actual:** Llegeix automàticament una partida acabada oberta a Chess.com (incloent peces `data-figurine` / `icon-font-chess`) i, si falla la lectura del DOM, cerca el PGN oficial via `gameId` a l'API pública de Chess.com.
+  2. **Les meves partides:** Consulta les últimes 12 partides acabades d'un usuari mitjançant l'API pública oficial (`api.chess.com/pub/player/<usuari>/games/archives`).
+  3. **PGN manual:** Enganxa qualsevol PGN amb neteja automàtica de comentaris `{[%clk ...]}` i anotacions.
+- **Revisió estil *Game Review*:**
+  - **Precisió (%)** per a Blanques i Negres calculada a partir de la pèrdua esperada de victòria (*win % loss*).
+  - **Classificació de jugades:** `Llibre`, `Millor`, `Excel·lent`, `Bona`, `Imprecisió`, `Error` i `Pifiada`.
+  - **Tauler SVG interactiu** amb ressaltat de l'última jugada, badge circular de classificació, opció de girar el tauler i fletxa verda amb la millor alternativa de Stockfish.
+  - **Barra d'avaluació** vertical dinàmica i **gràfic SVG d'avaluació** clicable.
+  - **Navegació completa** amb botons i dreceres de teclat (`←`, `→`, `Home`, `End`).
+  - **Selector de profunditat:** Ràpida (`d10`), Equilibrada (`d12`), Profunda (`d14`) i Màxima (`d16`).
+  - **Exportació ràpida:** Botó per copiar el PGN i obrir `lichess.org/paste`.
+
+---
+
+## 🛠️ Instal·lació (mode desenvolupador)
+
+1. Descarrega o clona aquest repositori.
+2. Obre `chrome://extensions` (Chrome) o `edge://extensions` (Edge).
+3. Activa **Developer mode** (a la cantonada superior dreta).
+4. Fes clic a **Load unpacked** i selecciona la carpeta arrel del projecte (`chess-local-review`).
+5. Fixa la icona de **Chess Local Review** a la barra d'eines del navegador i fes-hi clic per obrir el *Side Panel*.
+
+> **Després de qualsevol actualització de codi:** prem la icona de recarregar (🔄) a `chrome://extensions` i refresca la pestanya de Chess.com (`F5`).
+
+---
+
+## 📊 Metodologia de classificació
+
+L'extensió converteix cada avaluació en centipeons (sempre des de la perspectiva de Blanques) a probabilitat esperada de victòria (`win %`, de `0` a `100`) mitjançant la fórmula sigmoide pública:
+
+```text
+win% = 50 + 50 × (2 / (1 + exp(-0.00368208 × cp)) - 1)
+```
+
+A partir de la pèrdua de `win %` respecte a la posició anterior:
+
+| Classificació | Símbol | Criteri aproximat | Color |
+| :--- | :---: | :--- | :---: |
+| **Llibre** | `L` | Coincideix amb la taula local d'obertures ECO | `#a88865` |
+| **Millor** | `★` | Millor jugada UCI o pèrdua `≤ 1,2%` | `#96bc4b` |
+| **Excel·lent** | `!` | Pèrdua `≤ 3,2%` | `#96bc4b` |
+| **Bona** | `·` | Pèrdua `≤ 6,8%` | `#95af8a` |
+| **Imprecisió** | `?!` | Pèrdua `≤ 12,0%` | `#f7c631` |
+| **Error** | `?` | Pèrdua `≤ 20,0%` | `#ffa459` |
+| **Pifiada** | `??` | Pèrdua `> 20,0%` | `#fa412d` |
+
+La precisió de cada jugada segueix la corba exponencial estàndard:
+
+```text
+accuracy = clamp(103.1668 × exp(-0.04354 × winLoss) - 3.1669, 0, 100)
+```
+
+---
+
+## 📁 Estructura del projecte
+
+```text
+chess-local-review/
+├── manifest.json              # Configuració Manifest V3 (sidePanel, CSP wasm-unsafe-eval)
+├── service-worker.js          # Obertura del Side Panel i pont de missatges
+├── content/
+│   └── chesscom-reader.js     # Lector de només lectura amb protecció Fair Play
+├── sidepanel/
+│   ├── index.html             # Estructura del Side Panel
+│   ├── styles.css             # Tema dark mode estil Chess.com
+│   ├── app.js                 # Lògica d'UI, tauler SVG, gràfic i navegació
+│   ├── analyzer.js            # Stockfish WASM worker, càlculs i client API pública
+│   └── pieces.js              # 12 peces vectorials SVG clàssiques (Cburnett)
+├── vendor/
+│   ├── stockfish.js           # Stockfish 19 Lite single-threaded loader
+│   ├── stockfish.wasm         # Binari WebAssembly (~1,85 MB)
+│   └── chess.js               # chess.js v1.4.0 (ESM)
+└── icons/
+    ├── icon-16.png
+    ├── icon-48.png
+    └── icon-128.png
+```
+
+---
+
+## ⚖️ Fair Play i privadesa
+
+- **Només per a partides finalitzades:** No s'executa sobre partides en curs i no modifica el tauler ni injecta elements sobre el joc de Chess.com.
+- **Zero telemetria:** No s'envia cap PGN, usuari ni estadística a tercers. Les úniques peticions externes són les que fa l'usuari voluntàriament a l'API pública oficial de Chess.com (`api.chess.com/pub/...`).
+- **Eina personal i educativa:** Desenvolupada amb finalitat d'aprenentatge i anàlisi post-partida amb programari lliure (Stockfish i `chess.js`).
+
+---
+
+## 🧰 Tecnologies i llicències
+
+- **[Stockfish 19](https://stockfishchess.org/)** (versió WASM Lite single-threaded) — GPLv3
+- **[chess.js v1.4.0](https://github.com/jhlywa/chess.js)** — BSD-2-Clause
+- Peces vectorials clàssiques d'estil **Cburnett** (SVG)
+- Chrome Extensions **Manifest V3** (Side Panel API, Storage API, Tabs API)
