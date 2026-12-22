@@ -50,14 +50,76 @@ const OPENINGS_DB = [
 ];
 
 export const CLASSIFICATION_META = {
-  book: { label: 'Llibre', short: 'L', color: '#a88865', bg: 'rgba(168, 136, 101, 0.18)', symbol: '📖' },
+  brilliant: { label: 'Brillant', short: '!!', color: '#1baca6', bg: 'rgba(27, 172, 166, 0.20)', symbol: '!!' },
+  great: { label: 'Gran jugada', short: '!', color: '#5c8bb0', bg: 'rgba(92, 139, 176, 0.20)', symbol: '!' },
   best: { label: 'Millor', short: '★', color: '#96bc4b', bg: 'rgba(150, 188, 75, 0.18)', symbol: '★' },
-  excellent: { label: 'Excel·lent', short: '!', color: '#96bc4b', bg: 'rgba(150, 188, 75, 0.14)', symbol: '✓' },
+  excellent: { label: 'Excel·lent', short: '✓', color: '#96bc4b', bg: 'rgba(150, 188, 75, 0.14)', symbol: '✓' },
   good: { label: 'Bona', short: '·', color: '#95af8a', bg: 'rgba(149, 175, 138, 0.14)', symbol: '•' },
+  book: { label: 'Llibre', short: 'L', color: '#a88865', bg: 'rgba(168, 136, 101, 0.18)', symbol: 'L' },
   inaccuracy: { label: 'Imprecisió', short: '?!', color: '#f7c631', bg: 'rgba(247, 198, 49, 0.18)', symbol: '?!' },
   mistake: { label: 'Error', short: '?', color: '#ffa459', bg: 'rgba(255, 164, 89, 0.18)', symbol: '?' },
+  miss: { label: 'Oportunitat', short: '×', color: '#ff7769', bg: 'rgba(255, 119, 105, 0.20)', symbol: '×' },
   blunder: { label: 'Pifiada', short: '??', color: '#fa412d', bg: 'rgba(250, 65, 45, 0.20)', symbol: '??' }
 };
+
+const PIECE_VALUE = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
+
+function computeMaterial(chess, color) {
+  let total = 0;
+  for (const row of chess.board()) {
+    for (const sq of row) {
+      if (sq && sq.color === color) {
+        total += PIECE_VALUE[sq.type] || 0;
+      }
+    }
+  }
+  return total;
+}
+
+/**
+ * Heurística realista de sacrifici per detectar jugades "Brillants":
+ * - No és jugada de llibre ni de les primeres 4 mig-jugades
+ * - És una jugada de qualitat (winLoss <= 1.8% o és la millor)
+ * - Deixa una peça valuosa (cavall, alfil, torre o dama) atacada per una peça menor o sense defensa suficient,
+ *   o entrega material respecte a la jugada immediata del rival sense perdre l'avantatge.
+ */
+function isSacrificeMove(prevFen, currFen, moveObj, nextMovesSample) {
+  if (!moveObj || !['n', 'b', 'r', 'q'].includes(moveObj.piece)) return false;
+  try {
+    const after = new Chess(currFen);
+    const mover = moveObj.color;
+    const opp = mover === 'w' ? 'b' : 'w';
+    const dest = moveObj.to;
+
+    // 1. Si una peça de valor es mou a una casella atacada per un peó rival (o atacada i no només capturant una peça més cara)
+    const oppAttacksDest = after.isAttacked ? after.isAttacked(dest, opp) : false;
+    const movedVal = PIECE_VALUE[moveObj.piece] || 0;
+    const capturedVal = moveObj.captured ? (PIECE_VALUE[moveObj.captured] || 0) : 0;
+
+    if (oppAttacksDest && movedVal > capturedVal) {
+      return true;
+    }
+
+    // 2. Comprovació addicional amb el material previst a la línia principal (PV):
+    // si després de la jugada el rival pot capturar i el nostre material baixa respecte abans
+    if (nextMovesSample?.length >= 1) {
+      const before = new Chess(prevFen);
+      const beforeDiff = computeMaterial(before, mover) - computeMaterial(before, opp);
+      const sim = new Chess(currFen);
+      const uci = nextMovesSample[0];
+      if (uci && uci.length >= 4) {
+        const reply = sim.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] });
+        if (reply && reply.captured) {
+          const afterDiff = computeMaterial(sim, mover) - computeMaterial(sim, opp);
+          if (beforeDiff - afterDiff >= 2) return true;
+        }
+      }
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Converteix una avaluació en centipeons (des de la perspectiva de Blanques)
@@ -105,8 +167,49 @@ export function moveAccuracyFromLoss(winLoss) {
   return Math.max(0, Math.min(100, acc));
 }
 
-export function classifyMove(winLoss, isBestUciMatch, isBook) {
+export function classifyMove({
+  winLoss,
+  isBestUciMatch,
+  isBook,
+  ply,
+  isSacrifice = false,
+  currWinMover = 50,
+  prevWinMover = 50,
+  secondBestGapWin = 0,
+  prevMoveWasMistakeOrBlunder = false
+}) {
   if (isBook) return 'book';
+
+  // Oportunitat perduda (Miss): el rival havia errat i no hem aprofitat un avantatge clar
+  if (
+    prevMoveWasMistakeOrBlunder &&
+    prevWinMover >= 68 &&
+    winLoss >= 12.0 &&
+    currWinMover >= 38
+  ) {
+    return 'miss';
+  }
+
+  // Brillant (!!): sacrifici tàctic real que manté o guanya la posició
+  if (
+    ply > 4 &&
+    isSacrifice &&
+    (isBestUciMatch || winLoss <= 1.8) &&
+    currWinMover >= 45
+  ) {
+    return 'brilliant';
+  }
+
+  // Gran jugada (!): única jugada bona (molta diferència respecte la 2a millor opció de Stockfish)
+  if (
+    ply > 4 &&
+    isBestUciMatch &&
+    secondBestGapWin >= 16.0 &&
+    currWinMover >= 42
+  ) {
+    return 'great';
+  }
+
   if (isBestUciMatch || winLoss <= 1.2) return 'best';
   if (winLoss <= 3.2) return 'excellent';
   if (winLoss <= 6.8) return 'good';
@@ -201,16 +304,18 @@ export function parsePgnToPositions(pgnText) {
   for (let i = 0; i < history.length; i++) {
     const m = history[i];
     replay.move(m);
-    positions.push({
-      ply: i + 1,
-      fen: replay.fen(),
-      san: m.san,
-      uci: `${m.from}${m.to}${m.promotion || ''}`,
-      from: m.from,
-      to: m.to,
-      color: m.color, // 'w' | 'b'
-      moveNumber: Math.floor(i / 2) + 1
-    });
+      positions.push({
+        ply: i + 1,
+        fen: replay.fen(),
+        san: m.san,
+        uci: `${m.from}${m.to}${m.promotion || ''}`,
+        from: m.from,
+        to: m.to,
+        piece: m.piece,
+        captured: m.captured || null,
+        color: m.color, // 'w' | 'b'
+        moveNumber: Math.floor(i / 2) + 1
+      });
   }
 
   return {
@@ -254,21 +359,22 @@ export class StockfishEngine {
       this.worker.postMessage('uci');
       this.worker.postMessage('setoption name Threads value 1');
       this.worker.postMessage('setoption name Hash value 32');
-      this.worker.postMessage('setoption name MultiPV value 1');
+      this.worker.postMessage('setoption name MultiPV value 2');
       this.worker.postMessage('isready');
     });
   }
 
   /**
-   * Analitza una posició FEN fins a `depth`.
-   * Retorna l'avaluació sempre des de la perspectiva de Blanques!
+   * Analitza una posició FEN fins a `depth` amb MultiPV=2.
+   * Retorna l'avaluació principal i la 2a millor opció sempre des de la perspectiva de Blanques!
    */
   async analyzeFen(fen, depth = 12) {
     if (!this.worker || !this.ready) await this.init();
     const isBlackToMove = fen.split(' ')[1] === 'b';
 
-    return new Promise((resolve, reject) => {
+    return new Promise((resolve) => {
       let bestEval = { type: 'cp', value: 0 };
+      let secondEval = null;
       let bestPv = [];
       let bestMove = null;
       let finished = false;
@@ -278,18 +384,26 @@ export class StockfishEngine {
         if (!line) return;
 
         if (line.startsWith('info ') && line.includes(' score ')) {
+          const mpvMatch = line.match(/\bmultipv (\d+)/);
+          const mpv = mpvMatch ? parseInt(mpvMatch[1], 10) : 1;
           const cpMatch = line.match(/\bscore cp (-?\d+)/);
           const mateMatch = line.match(/\bscore mate (-?\d+)/);
+          let parsedEval = null;
           if (mateMatch) {
             const raw = parseInt(mateMatch[1], 10);
-            bestEval = { type: 'mate', value: isBlackToMove ? -raw : raw };
+            parsedEval = { type: 'mate', value: isBlackToMove ? -raw : raw };
           } else if (cpMatch) {
             const raw = parseInt(cpMatch[1], 10);
-            bestEval = { type: 'cp', value: isBlackToMove ? -raw : raw };
+            parsedEval = { type: 'cp', value: isBlackToMove ? -raw : raw };
           }
-          const pvMatch = line.match(/\bpv\s+(.+)$/);
-          if (pvMatch) {
-            bestPv = pvMatch[1].trim().split(/\s+/);
+          if (parsedEval) {
+            if (mpv === 1) {
+              bestEval = parsedEval;
+              const pvMatch = line.match(/\bpv\s+(.+)$/);
+              if (pvMatch) bestPv = pvMatch[1].trim().split(/\s+/);
+            } else if (mpv === 2) {
+              secondEval = parsedEval;
+            }
           }
         } else if (line.startsWith('bestmove ')) {
           if (finished) return;
@@ -299,6 +413,7 @@ export class StockfishEngine {
           bestMove = parts[1] && parts[1] !== '(none)' ? parts[1] : null;
           resolve({
             eval: bestEval,
+            secondEval,
             bestMove,
             pv: bestPv
           });
@@ -335,6 +450,17 @@ function buildMoveComment(item, classification, bestSan, prevEval, currEval) {
     return item.openingName
       ? `Jugada teòrica (${item.openingName}).`
       : 'Jugada de llibre d\'obertures.';
+  }
+  if (classification === 'brilliant') {
+    return 'Sacrifici brillant! Deixes material en risc però la posició surt reforçada.';
+  }
+  if (classification === 'great') {
+    return 'Gran jugada! Era l\'única continuació bona en una posició crítica.';
+  }
+  if (classification === 'miss') {
+    return bestSan
+      ? `Oportunitat perduda després de l'error rival. Podia aprofitar-se amb ${bestSan}.`
+      : 'Oportunitat perduda després de l\'error del rival.';
   }
   if (currEval.type === 'mate') {
     const winningColor = currEval.value > 0 ? 'w' : 'b';
@@ -419,10 +545,11 @@ export async function analyzeGame(engine, pgnText, depth = 12, onProgress = null
 
   const moves = [];
   const counts = {
-    w: { book: 0, best: 0, excellent: 0, good: 0, inaccuracy: 0, mistake: 0, blunder: 0 },
-    b: { book: 0, best: 0, excellent: 0, good: 0, inaccuracy: 0, mistake: 0, blunder: 0 }
+    w: { brilliant: 0, great: 0, book: 0, best: 0, excellent: 0, good: 0, inaccuracy: 0, mistake: 0, miss: 0, blunder: 0 },
+    b: { brilliant: 0, great: 0, book: 0, best: 0, excellent: 0, good: 0, inaccuracy: 0, mistake: 0, miss: 0, blunder: 0 }
   };
   const accuracies = { w: [], b: [] };
+  let prevClassification = null;
 
   for (let i = 1; i < totalPos; i++) {
     const prevPos = positions[i - 1];
@@ -450,9 +577,32 @@ export async function analyzeGame(engine, pgnText, depth = 12, onProgress = null
     const currWinMover = currPos.color === 'w' ? currWinWhite : 100 - currWinWhite;
     const winLoss = Math.max(0, prevWinMover - currWinMover);
 
+    // Diferència respecte a la 2a millor opció de Stockfish (per detectar "Gran jugada / !")
+    let secondBestGapWin = 0;
+    if (prevEvalEntry.secondEval) {
+      const secondCpWhite = evalToCpWhite(prevEvalEntry.secondEval);
+      const secondWinWhite = cpToWinPct(secondCpWhite);
+      const secondWinMover = currPos.color === 'w' ? secondWinWhite : 100 - secondWinWhite;
+      secondBestGapWin = Math.max(0, prevWinMover - secondWinMover);
+    }
+
     const isBestUciMatch = Boolean(prevEvalEntry.bestMove && currPos.uci === prevEvalEntry.bestMove);
     const isBookMove = Boolean(openingName && i <= 12);
-    const classification = classifyMove(winLoss, isBestUciMatch, isBookMove);
+    const sacrifice = !isBookMove && isSacrificeMove(prevPos.fen, currPos.fen, currPos, currEvalEntry.pv);
+    const prevWasError = prevClassification === 'mistake' || prevClassification === 'blunder';
+
+    const classification = classifyMove({
+      winLoss,
+      isBestUciMatch,
+      isBook: isBookMove,
+      ply: i,
+      isSacrifice: sacrifice,
+      currWinMover,
+      prevWinMover,
+      secondBestGapWin,
+      prevMoveWasMistakeOrBlunder: prevWasError
+    });
+    prevClassification = classification;
 
     const bestSanList = prevEvalEntry.pv?.length
       ? uciLineToSan(prevPos.fen, prevEvalEntry.pv, 5)

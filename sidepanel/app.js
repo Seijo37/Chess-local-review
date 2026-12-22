@@ -111,9 +111,9 @@ function renderBoard() {
     }
   }
 
-  // Fletxa verda amb la millor jugada si la jugada feta no ha estat la millor
+  // Fletxa verda amb la millor jugada si la jugada feta no ha estat bona/òptima
   if (move && move.bestMoveFrom && move.bestMoveTo && move.uci !== move.bestMoveUci &&
-      ['inaccuracy', 'mistake', 'blunder'].includes(move.classification)) {
+      ['inaccuracy', 'mistake', 'miss', 'blunder'].includes(move.classification)) {
     const a = squareToCoords(move.bestMoveFrom, state.flipped);
     const b = squareToCoords(move.bestMoveTo, state.flipped);
     parts.push(
@@ -191,7 +191,7 @@ function renderMoveCard() {
   $('moveComment').textContent = move.comment;
 
   const lineBox = $('bestLineBox');
-  if (move.bestLineSan?.length && ['inaccuracy', 'mistake', 'blunder', 'good'].includes(move.classification)) {
+  if (move.bestLineSan?.length && ['inaccuracy', 'mistake', 'miss', 'blunder', 'good'].includes(move.classification)) {
     lineBox.textContent = `Millor línia Stockfish: ${move.bestLineSan.join(' ')}`;
     lineBox.classList.remove('hidden');
   } else {
@@ -219,10 +219,10 @@ function renderChart() {
   const curX = mapX(state.currentPly);
 
   const markers = state.review.moves
-    .filter((m) => ['mistake', 'blunder'].includes(m.classification))
+    .filter((m) => ['mistake', 'miss', 'blunder', 'brilliant'].includes(m.classification))
     .map((m) => {
       const color = CLASSIFICATION_META[m.classification].color;
-      return `<circle cx="${mapX(m.ply).toFixed(1)}" cy="${mapY(m.cpWhite).toFixed(1)}" r="2.7" fill="${color}" stroke="#171411" stroke-width="0.6" />`;
+      return `<circle cx="${mapX(m.ply).toFixed(1)}" cy="${mapY(m.cpWhite).toFixed(1)}" r="2.8" fill="${color}" stroke="#262421" stroke-width="0.6" />`;
     })
     .join('');
 
@@ -250,7 +250,7 @@ function renderSummary() {
   $('gameResult').textContent = summary.result;
   $('openingLabel').textContent = openingName || '';
 
-  const keys = ['best', 'excellent', 'good', 'inaccuracy', 'mistake', 'blunder'];
+  const keys = ['brilliant', 'great', 'best', 'excellent', 'good', 'inaccuracy', 'mistake', 'miss', 'blunder'];
   $('countsGrid').innerHTML = keys.map((k) => {
     const meta = CLASSIFICATION_META[k];
     const wc = summary.white.counts[k] || 0;
@@ -297,9 +297,16 @@ function renderMovesTable() {
     btn.addEventListener('click', () => goToPly(Number(btn.dataset.ply)));
   });
 
+  // Scroll intern NOMÉS dins la caixa .moves-table (sense moure mai la pàgina principal)
   const activeBtn = container.querySelector('.move-cell.active');
-  if (activeBtn) {
-    activeBtn.scrollIntoView({ block: 'nearest' });
+  if (activeBtn && container.scrollHeight > container.clientHeight) {
+    const top = activeBtn.offsetTop - container.offsetTop;
+    const bottom = top + activeBtn.offsetHeight;
+    if (top < container.scrollTop) {
+      container.scrollTop = top;
+    } else if (bottom > container.scrollTop + container.clientHeight) {
+      container.scrollTop = bottom - container.clientHeight;
+    }
   }
 }
 

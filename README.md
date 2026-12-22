@@ -17,7 +17,7 @@ Funciona amb **Stockfish 19 Lite WASM** (`~1,85 MB`, single-threaded) executat d
   3. **PGN manual:** Enganxa qualsevol PGN amb neteja automàtica de comentaris `{[%clk ...]}` i anotacions.
 - **Revisió estil *Game Review*:**
   - **Precisió (%)** per a Blanques i Negres calculada a partir de la pèrdua esperada de victòria (*win % loss*).
-  - **Classificació de jugades:** `Llibre`, `Millor`, `Excel·lent`, `Bona`, `Imprecisió`, `Error` i `Pifiada`.
+  - **Classificació de jugades:** `Brillant (!!)`, `Gran jugada (!)`, `Millor (★)`, `Excel·lent (✓)`, `Bona (·)`, `Llibre (L)`, `Imprecisió (?! )`, `Error (?)`, `Oportunitat (×)` i `Pifiada (??)`.
   - **Tauler SVG interactiu** amb ressaltat de l'última jugada, badge circular de classificació, opció de girar el tauler i fletxa verda amb la millor alternativa de Stockfish.
   - **Barra d'avaluació** vertical dinàmica i **gràfic SVG d'avaluació** clicable.
   - **Navegació completa** amb botons i dreceres de teclat (`←`, `→`, `Home`, `End`).
@@ -38,24 +38,35 @@ Funciona amb **Stockfish 19 Lite WASM** (`~1,85 MB`, single-threaded) executat d
 
 ---
 
+## 🎮 Ús ràpid
+
+1. **Pestanya:** Obre qualsevol partida **acabada** a Chess.com i prem **Analitzar partida actual**.
+2. **Les meves partides:** Escriu el teu nom d'usuari de Chess.com (es desa en local) i prem **Carregar** per analitzar en 1 clic qualsevol de les teves últimes 12 partides via l'API pública oficial.
+3. **PGN manual:** Enganxa un PGN copiat d'enlloc i prem **Analitzar PGN**.
+
+Pots navegar per la partida amb els botons `|◄`, `◄`, `►`, `►|`, amb les tecles `←`, `→`, `Home`, `End`, o fent clic al **gràfic d'avaluació** i a la **taula de jugades** (la taula fa *scroll* només dins el seu marc intern sense moure la pàgina).
+
+---
+
 ## 📊 Metodologia de classificació
 
-L'extensió converteix cada avaluació en centipeons (sempre des de la perspectiva de Blanques) a probabilitat esperada de victòria (`win %`, de `0` a `100`) mitjançant la fórmula sigmoide pública:
+L'extensió analitza cada posició amb **Stockfish 19 Lite WASM (`MultiPV = 2`)** i converteix cada avaluació en centipeons (perspectiva Blanques) a probabilitat esperada de victòria (`win %`, de `0` a `100`):
 
 ```text
 win% = 50 + 50 × (2 / (1 + exp(-0.00368208 × cp)) - 1)
 ```
 
-A partir de la pèrdua de `win %` respecte a la posició anterior:
-
-| Classificació | Símbol | Criteri aproximat | Color |
+| Classificació | Símbol | Criteri | Color |
 | :--- | :---: | :--- | :---: |
-| **Llibre** | `L` | Coincideix amb la taula local d'obertures ECO | `#a88865` |
+| **Brillant** | `!!` | Sacrifici tàctic real (`winLoss ≤ 1,8%`) mantenint la posició | `#1baca6` |
+| **Gran jugada** | `!` | Única jugada bona (`gap ≥ 16%` respecte la 2a línia de Stockfish) | `#5c8bb0` |
 | **Millor** | `★` | Millor jugada UCI o pèrdua `≤ 1,2%` | `#96bc4b` |
-| **Excel·lent** | `!` | Pèrdua `≤ 3,2%` | `#96bc4b` |
+| **Excel·lent** | `✓` | Pèrdua `≤ 3,2%` | `#96bc4b` |
 | **Bona** | `·` | Pèrdua `≤ 6,8%` | `#95af8a` |
+| **Llibre** | `L` | Coincideix amb la taula local d'obertures ECO | `#a88865` |
 | **Imprecisió** | `?!` | Pèrdua `≤ 12,0%` | `#f7c631` |
 | **Error** | `?` | Pèrdua `≤ 20,0%` | `#ffa459` |
+| **Oportunitat** | `×` | El rival havia errat i no s'ha aprofitat un avantatge clar | `#ff7769` |
 | **Pifiada** | `??` | Pèrdua `> 20,0%` | `#fa412d` |
 
 La precisió de cada jugada segueix la corba exponencial estàndard:
@@ -63,6 +74,14 @@ La precisió de cada jugada segueix la corba exponencial estàndard:
 ```text
 accuracy = clamp(103.1668 × exp(-0.04354 × winLoss) - 3.1669, 0, 100)
 ```
+
+---
+
+## 🔧 Resolució de problemes freqüents
+
+- **No detecta la partida actual:** Recarrega la pestanya de Chess.com (`F5`) després d'instal·lar o actualitzar l'extensió a `chrome://extensions`.
+- **Surt `Bloqueig de Fair Play`:** La partida sembla en curs; l'extensió només s'activa quan la partida ja ha finalitzat.
+- **No llegeix el PGN del DOM:** L'extensió intenta automàticament baixar el PGN oficial via l'API pública de Chess.com; si no el troba, fes servir la pestanya **Les meves partides**.
 
 ---
 
