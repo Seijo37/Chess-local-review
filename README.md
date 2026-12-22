@@ -18,9 +18,9 @@ Funciona amb **Stockfish 19 Lite WASM** (`~1,85 MB`, single-threaded) executat d
 - **Revisió estil *Game Review*:**
   - **Precisió (%)** per a Blanques i Negres calculada a partir de la pèrdua esperada de victòria (*win % loss*).
   - **Classificació de jugades:** `Brillant (!!)`, `Gran jugada (!)`, `Millor (★)`, `Excel·lent (✓)`, `Bona (·)`, `Llibre (L)`, `Imprecisió (?! )`, `Error (?)`, `Oportunitat (×)` i `Pifiada (??)`.
-  - **Tauler SVG interactiu** amb ressaltat de l'última jugada, badge circular de classificació, opció de girar el tauler i fletxa verda amb la millor alternativa de Stockfish.
+  - **Tauler SVG interactiu (mode variant en viu):** Pots **clicar o arrossegar peces** des de qualsevol posició per provar jugades alternatives (inclòs selector de coronació i botó **Provar millor jugada**). Stockfish 19 analitza la variant en temps real (`MultiPV = 2`) actualitzant la barra d'avaluació, la fletxa de millor continuació i la classificació de la jugada provada, amb botons per desfer o tornar a la partida original.
   - **Barra d'avaluació** vertical dinàmica i **gràfic SVG d'avaluació** clicable.
-  - **Navegació completa** amb botons i dreceres de teclat (`←`, `→`, `Home`, `End`).
+  - **Navegació completa** amb botons i dreceres de teclat (`←`, `→`, `Home`, `End`, `Esc` per sortir de la variant).
   - **Selector de profunditat:** Ràpida (`d10`), Equilibrada (`d12`), Profunda (`d14`) i Màxima (`d16`).
   - **Exportació ràpida:** Botó per copiar el PGN i obrir `lichess.org/paste`.
 
@@ -44,29 +44,29 @@ Funciona amb **Stockfish 19 Lite WASM** (`~1,85 MB`, single-threaded) executat d
 2. **Les meves partides:** Escriu el teu nom d'usuari de Chess.com (es desa en local) i prem **Carregar** per analitzar en 1 clic qualsevol de les teves últimes 12 partides via l'API pública oficial.
 3. **PGN manual:** Enganxa un PGN copiat d'enlloc i prem **Analitzar PGN**.
 
-Pots navegar per la partida amb els botons `|◄`, `◄`, `►`, `►|`, amb les tecles `←`, `→`, `Home`, `End`, o fent clic al **gràfic d'avaluació** i a la **taula de jugades** (la taula fa *scroll* només dins el seu marc intern sense moure la pàgina).
+Pots navegar per la partida amb els botons `|◄`, `◄`, `►`, `►|`, amb les tecles `←`, `→`, `Home`, `End` (`Esc` per sortir d'una variant), o fent clic al **gràfic d'avaluació** i a la **taula de jugades** (la taula fa *scroll* només dins el seu marc intern sense moure la pàgina). També pots **moure peces directament sobre el tauler** (clic-clic o arrossegant) per explorar variants alternatives amb anàlisi en temps real de Stockfish.
 
 ---
 
 ## 📊 Metodologia de classificació
 
-L'extensió analitza cada posició amb **Stockfish 19 Lite WASM (`MultiPV = 2`)** i converteix cada avaluació en centipeons (perspectiva Blanques) a probabilitat esperada de victòria (`win %`, de `0` a `100`):
+L'extensió analitza cada posició amb **Stockfish 19 Lite WASM (`MultiPV = 2`, sincronitzat amb `isready`/`readyok` i filtrant bounds parcials)** i converteix cada avaluació en centipeons (perspectiva Blanques) a probabilitat esperada de victòria (`win %`, de `0` a `100`):
 
 ```text
 win% = 50 + 50 × (2 / (1 + exp(-0.00368208 × cp)) - 1)
 ```
 
-| Classificació | Símbol | Criteri | Color |
+| Classificació | Símbol | Criteri calibrat | Color |
 | :--- | :---: | :--- | :---: |
-| **Brillant** | `!!` | Sacrifici tàctic real (`winLoss ≤ 1,8%`) mantenint la posició | `#1baca6` |
-| **Gran jugada** | `!` | Única jugada bona (`gap ≥ 16%` respecte la 2a línia de Stockfish) | `#5c8bb0` |
-| **Millor** | `★` | Millor jugada UCI o pèrdua `≤ 1,2%` | `#96bc4b` |
-| **Excel·lent** | `✓` | Pèrdua `≤ 3,2%` | `#96bc4b` |
-| **Bona** | `·` | Pèrdua `≤ 6,8%` | `#95af8a` |
-| **Llibre** | `L` | Coincideix amb la taula local d'obertures ECO | `#a88865` |
-| **Imprecisió** | `?!` | Pèrdua `≤ 12,0%` | `#f7c631` |
+| **Brillant** | `!!` | Sacrifici real de peça verificat amb **SEE** (pèrdua neta `≤ -2`), millor jugada (`winLoss ≤ 1,5%`), no forçada i decisiva (mat únic o `gap ≥ 5%` sense estar ja guanyat de pallissa) | `#1baca6` |
+| **Gran jugada** | `!` | Única jugada bona en posició crítica (`gap ≥ 18%` respecte la 2a línia, no forçada ni recaptura trivial) | `#5c8bb0` |
+| **Millor** | `★` | Millor jugada UCI confirmada (`winLoss ≤ 4%`) o pèrdua `≤ 1,0%` | `#96bc4b` |
+| **Excel·lent** | `✓` | Pèrdua `≤ 2,5%` | `#96bc4b` |
+| **Bona** | `·` | Pèrdua `≤ 5,5%` | `#95af8a` |
+| **Llibre** | `L` | Coincideix exactament amb una línia d'obertures ECO (`winLoss ≤ 8%`) | `#a88865` |
+| **Imprecisió** | `?!` | Pèrdua `≤ 10,0%` | `#f7c631` |
 | **Error** | `?` | Pèrdua `≤ 20,0%` | `#ffa459` |
-| **Oportunitat** | `×` | El rival havia errat i no s'ha aprofitat un avantatge clar | `#ff7769` |
+| **Oportunitat** | `×` | Desaprofita un mat forçat o un error rival clar (`winLoss ≥ 15%`) sense quedar perdut (`≥ 38%`) | `#ff7769` |
 | **Pifiada** | `??` | Pèrdua `> 20,0%` | `#fa412d` |
 
 La precisió de cada jugada segueix la corba exponencial estàndard:

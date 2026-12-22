@@ -94,6 +94,17 @@
         </div>
       </section>
 
+      <section id="branchBar" class="branch-bar hidden">
+        <div class="branch-header">
+          <span class="branch-pill">🌿 Variant en viu</span>
+          <div class="branch-actions">
+            <button id="btnBranchUndo" class="btn ghost tiny" title="Desfer última jugada">← Desfer</button>
+            <button id="btnBranchExit" class="btn secondary tiny" title="Tornar a la partida (Esc)">↩ Tornar a la partida</button>
+          </div>
+        </div>
+        <div id="branchMoves" class="branch-moves"></div>
+      </section>
+
       <section class="board-section">
         <div class="eval-bar-wrap" title="Avaluació de Stockfish">
           <div class="eval-bar">
@@ -101,8 +112,9 @@
             <div id="evalBarText" class="eval-bar-text">0.0</div>
           </div>
         </div>
-        <div class="board-wrap">
-          <svg id="boardSvg" viewBox="0 0 320 320" role="img" aria-label="Tauler d'escacs"></svg>
+        <div class="board-wrap" id="boardWrap">
+          <svg id="boardSvg" viewBox="0 0 320 320" role="img" aria-label="Tauler d'escacs interactiu"></svg>
+          <div id="promoModal" class="promo-modal hidden" role="dialog" aria-label="Triar coronació"></div>
         </div>
       </section>
 
@@ -120,9 +132,13 @@
           <span id="moveEvalPill" class="eval-pill">0.0</span>
         </div>
         <p id="moveComment" class="move-comment">
-          Fes servir les fletxes o clica qualsevol jugada per revisar-la.
+          Fes servir les fletxes, clica jugades o mou peces directament al tauler per provar variants.
         </p>
         <div id="bestLineBox" class="best-line hidden"></div>
+        <div id="secondLineBox" class="best-line secondary-line hidden"></div>
+        <div id="tryBestWrap" class="try-best-wrap hidden">
+          <button id="btnTryBest" class="btn ghost tiny">▶ Provar millor jugada</button>
+        </div>
       </section>
 
       <section class="chart-card">

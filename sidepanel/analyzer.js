@@ -1,52 +1,95 @@
-// Motor d'anàlisi local Stockfish 19 WASM + classificació de jugades (estil Game Review)
+// Motor d'anàlisi local Stockfish 19 WASM + classificació calibrada estil Game Review
 // 100% local dins del navegador, sense servidors externs.
 
 import { Chess } from '../vendor/chess.js';
 
-// Taula local compacta d'obertures habituals (clau = seqüència SAN separada per espais)
+// Taula local d'obertures ECO (seqüències exactes de llibre)
 const OPENINGS_DB = [
-  ['e4 e5 Nf3 Nc6 Bc4', 'C50 · Obertura Italiana'],
-  ['e4 e5 Nf3 Nc6 Bc4 Bc5', 'C53 · Giuoco Piano'],
-  ['e4 e5 Nf3 Nc6 Bc4 Nf6', 'C55 · Defensa dels Dos Cavalls'],
-  ['e4 e5 Nf3 Nc6 Bb5', 'C60 · Obertura Espanyola (Ruy López)'],
-  ['e4 e5 Nf3 Nc6 Bb5 a6', 'C65 · Ruy López (Defensa Morphy)'],
-  ['e4 e5 Nf3 Nc6 d4', 'C44 · Obertura Escocesa'],
-  ['e4 e5 Nf3 Nc6 Nc3', 'C46 · Obertura dels Quatre Cavalls'],
-  ['e4 e5 Nf3 Nf6', 'C42 · Defensa Petrov'],
-  ['e4 e5 Nf3 d6', 'C41 · Defensa Philidor'],
-  ['e4 e5 f4', 'C30 · Gambit de Rei'],
-  ['e4 c5', 'B20 · Defensa Siciliana'],
-  ['e4 c5 Nf3 d6', 'B50 · Siciliana (variant d6)'],
-  ['e4 c5 Nf3 Nc6', 'B30 · Siciliana (variant Nc6)'],
-  ['e4 c5 Nf3 e6', 'B40 · Siciliana (variant e6)'],
-  ['e4 c5 c3', 'B22 · Siciliana Alapin'],
-  ['e4 e6', 'C00 · Defensa Francesa'],
-  ['e4 e6 d4 d5', 'C00 · Defensa Francesa'],
-  ['e4 c6', 'B10 · Defensa Caro-Kann'],
-  ['e4 c6 d4 d5', 'B12 · Defensa Caro-Kann'],
-  ['e4 d5', 'B01 · Defensa Escandinava'],
-  ['e4 d5 exd5 Qxd5', 'B01 · Escandinava'],
-  ['e4 d6', 'B07 · Defensa Pirc'],
-  ['e4 g6', 'B06 · Defensa Moderna'],
-  ['e4 Nf6', 'B02 · Defensa Alekhine'],
-  ['d4 d5', 'D00 · Obertura de Peó de Dama'],
-  ['d4 d5 c4', 'D06 · Gambit de Dama'],
-  ['d4 d5 c4 e6', 'D30 · Gambit de Dama Rebutjat'],
-  ['d4 d5 c4 c6', 'D10 · Defensa Eslava'],
-  ['d4 d5 c4 dxc4', 'D20 · Gambit de Dama Acceptat'],
-  ['d4 d5 Bf4', 'D02 · Sistema Londres'],
-  ['d4 d5 Nf3 Nf6 Bf4', 'D02 · Sistema Londres'],
-  ['d4 Nf6 c4 g6', 'E60 · Defensa Índia de Rei'],
-  ['d4 Nf6 c4 e6', 'E00 · Índia de Dama / Nimzo'],
-  ['d4 Nf6 c4 e6 Nc3 Bb4', 'E20 · Defensa Nimzo-Índia'],
-  ['d4 Nf6 Bf4', 'A45 · Sistema Londres'],
-  ['c4', 'A10 · Obertura Anglesa'],
-  ['c4 e5', 'A20 · Obertura Anglesa'],
-  ['Nf3 d5', 'A06 · Obertura Réti'],
-  ['Nf3 Nf6 c4', 'A15 · Obertura Anglesa / Réti'],
-  ['e4 e5 Qh5', 'C20 · Atac Wayward Queen'],
-  ['e4 e5 Bc4', 'C23 · Obertura d\'Alfil'],
-  ['e4 e5 Nc3', 'C25 · Obertura Vienesa']
+  // Obertures de peó de rei (1. e4 e5)
+  ['e4 e5 Nf3 Nc6 Bc4 Bc5 c3 Nf6 d4', 'C54 · Giuoco Piano'],
+  ['e4 e5 Nf3 Nc6 Bc4 Bc5 d3 Nf6 O-O', 'C50 · Giuoco Pianissimo'],
+  ['e4 e5 Nf3 Nc6 Bc4 Bc5 O-O Nf6', 'C50 · Obertura Italiana'],
+  ['e4 e5 Nf3 Nc6 Bc4 Bc5 b4', 'C51 · Gambit Evans'],
+  ['e4 e5 Nf3 Nc6 Bc4 Nf6 Ng5 d5 exd5', 'C57 · Atac Fried Liver / Dos Cavalls'],
+  ['e4 e5 Nf3 Nc6 Bc4 Nf6 d3 Bc5', 'C55 · Defensa dels Dos Cavalls'],
+  ['e4 e5 Nf3 Nc6 Bc4 Be7', 'C50 · Defensa Hongaresa'],
+  ['e4 e5 Nf3 Nc6 Bb5 a6 Ba4 Nf6 O-O Be7', 'C84 · Ruy López (Tancada)'],
+  ['e4 e5 Nf3 Nc6 Bb5 a6 Ba4 Nf6 O-O Nxe4', 'C80 · Ruy López (Oberta)'],
+  ['e4 e5 Nf3 Nc6 Bb5 a6 Bxc6 dxc6', 'C68 · Ruy López (Variant del Canvi)'],
+  ['e4 e5 Nf3 Nc6 Bb5 Nf6 O-O Nxe4', 'C67 · Defensa Berlín'],
+  ['e4 e5 Nf3 Nc6 Bb5 f5', 'C63 · Gambit Schliemann'],
+  ['e4 e5 Nf3 Nc6 d4 exd4 Nxd4 Nf6', 'C45 · Obertura Escocesa'],
+  ['e4 e5 Nf3 Nc6 d4 exd4 Nxd4 Bc5', 'C45 · Obertura Escocesa'],
+  ['e4 e5 Nf3 Nc6 d4 exd4 Bc4', 'C44 · Gambit Escocès'],
+  ['e4 e5 Nf3 Nc6 Nc3 Nf6 Bb5', 'C48 · Quatre Cavalls (Espanyola)'],
+  ['e4 e5 Nf3 Nc6 Nc3 Nf6 d4', 'C47 · Quatre Cavalls (Escocesa)'],
+  ['e4 e5 Nf3 Nf6 Nxe5 d6 Nf3 Nxe4', 'C42 · Defensa Petrov'],
+  ['e4 e5 Nf3 d6 d4 exd4 Nxd4', 'C41 · Defensa Philidor'],
+  ['e4 e5 Nf3 d6 d4 Nf6 Nc3', 'C41 · Defensa Philidor'],
+  ['e4 e5 f4 exf4 Nf3', 'C33 · Gambit de Rei Acceptat'],
+  ['e4 e5 f4 Bc5 Nf3 d6', 'C30 · Gambit de Rei Rebutjat'],
+  ['e4 e5 Nc3 Nf6 f4 d5', 'C29 · Gambit Vienès'],
+  ['e4 e5 Nc3 Nf6 Bc4 Nxe4', 'C27 · Obertura Vienesa'],
+  ['e4 e5 Bc4 Nf6 d3 Bc5', 'C24 · Obertura d\'Alfil'],
+  ['e4 e5 d4 exd4 Qxd4 Nc6', 'C22 · Obertura del Centre'],
+
+  // Defensa Siciliana (1. e4 c5)
+  ['e4 c5 Nf3 d6 d4 cxd4 Nxd4 Nf6 Nc3 a6', 'B90 · Siciliana Najdorf'],
+  ['e4 c5 Nf3 d6 d4 cxd4 Nxd4 Nf6 Nc3 g6', 'B70 · Siciliana Drac'],
+  ['e4 c5 Nf3 d6 d4 cxd4 Nxd4 Nf6 Nc3 Nc6', 'B56 · Siciliana Clàssica'],
+  ['e4 c5 Nf3 d6 d4 cxd4 Nxd4 Nf6 Nc3 e6', 'B80 · Siciliana Scheveningen'],
+  ['e4 c5 Nf3 Nc6 d4 cxd4 Nxd4 Nf6 Nc3 e5', 'B33 · Siciliana Sveshnikov'],
+  ['e4 c5 Nf3 Nc6 d4 cxd4 Nxd4 g6', 'B35 · Siciliana Drac Accelerat'],
+  ['e4 c5 Nf3 Nc6 Bb5 g6', 'B31 · Siciliana Rossolimo'],
+  ['e4 c5 Nf3 e6 d4 cxd4 Nxd4 Nc6', 'B45 · Siciliana Taimanov'],
+  ['e4 c5 Nf3 e6 d4 cxd4 Nxd4 a6', 'B41 · Siciliana Kan'],
+  ['e4 c5 c3 d5 exd5 Qxd5 d4', 'B22 · Siciliana Alapin'],
+  ['e4 c5 c3 Nf6 e5 Nd5', 'B22 · Siciliana Alapin'],
+  ['e4 c5 Nc3 Nc6 g3 g6 Bg2 Bg7', 'B23 · Siciliana Tancada'],
+  ['e4 c5 d4 cxd4 c3 dxc3 Nxc3', 'B21 · Gambit Smith-Morra'],
+
+  // Francesa, Caro-Kann, Escandinava, Pirc, Alekhine
+  ['e4 e6 d4 d5 Nc3 Nf6 e5 Nfd7', 'C11 · Defensa Francesa (Clàssica)'],
+  ['e4 e6 d4 d5 Nc3 Bb4 e5 c5', 'C15 · Defensa Francesa (Winawer)'],
+  ['e4 e6 d4 d5 Nd2 c5', 'C07 · Defensa Francesa (Tarrasch)'],
+  ['e4 e6 d4 d5 e5 c5 c3 Nc6', 'C02 · Defensa Francesa (Avanç)'],
+  ['e4 e6 d4 d5 exd5 exd5', 'C01 · Defensa Francesa (Canvi)'],
+  ['e4 c6 d4 d5 Nc3 dxe4 Nxe4 Bf5', 'B18 · Caro-Kann (Clàssica)'],
+  ['e4 c6 d4 d5 Nc3 dxe4 Nxe4 Nd7', 'B17 · Caro-Kann (Karpov)'],
+  ['e4 c6 d4 d5 e5 Bf5 Nf3 e6', 'B12 · Caro-Kann (Avanç)'],
+  ['e4 c6 d4 d5 exd5 cxd5 Bd3', 'B13 · Caro-Kann (Canvi)'],
+  ['e4 d5 exd5 Qxd5 Nc3 Qa5 d4', 'B01 · Defensa Escandinava'],
+  ['e4 d5 exd5 Nf6 d4 Nxd5', 'B01 · Escandinava (Moderna)'],
+  ['e4 d6 d4 Nf6 Nc3 g6 Nf3 Bg7', 'B07 · Defensa Pirc'],
+  ['e4 g6 d4 Bg7 Nc3 d6', 'B06 · Defensa Moderna'],
+  ['e4 Nf6 e5 Nd5 d4 d6 Nf3', 'B03 · Defensa Alekhine'],
+
+  // Obertures de peó de dama (1. d4)
+  ['d4 d5 c4 e6 Nc3 Nf6 Bg5 Be7', 'D37 · Gambit de Dama Rebutjat'],
+  ['d4 d5 c4 e6 Nc3 Nf6 cxd5 exd5', 'D35 · Gambit de Dama (Canvi)'],
+  ['d4 d5 c4 c6 Nf3 Nf6 Nc3 dxc4', 'D15 · Defensa Eslava'],
+  ['d4 d5 c4 c6 Nc3 Nf6 e3 e6', 'D45 · Defensa Semi-Eslava'],
+  ['d4 d5 c4 dxc4 Nf3 Nf6 e3', 'D26 · Gambit de Dama Acceptat'],
+  ['d4 d5 Bf4 Nf6 e3 c5 c3 Nc6', 'D02 · Sistema Londres'],
+  ['d4 d5 Nf3 Nf6 Bf4 e6 e3 c5', 'D02 · Sistema Londres'],
+  ['d4 Nf6 c4 g6 Nc3 Bg7 e4 d6 Nf3 O-O', 'E90 · Defensa Índia de Rei'],
+  ['d4 Nf6 c4 g6 Nc3 d5 cxd5 Nxd5', 'D85 · Defensa Grünfeld'],
+  ['d4 Nf6 c4 e6 Nc3 Bb4 e3 O-O', 'E46 · Defensa Nimzo-Índia'],
+  ['d4 Nf6 c4 e6 Nf3 b6 g3 Bb7', 'E15 · Defensa Índia de Dama'],
+  ['d4 Nf6 c4 e6 g3 d5 Bg2 Be7', 'E06 · Obertura Catalana'],
+  ['d4 Nf6 c4 c5 d5 e6 Nc3 exd5', 'A60 · Defensa Benoni'],
+  ['d4 Nf6 Bf4 d5 e3 e6 Nf3 c5', 'D02 · Sistema Londres'],
+  ['d4 f5 c4 Nf6 g3 e6 Bg2', 'A80 · Defensa Holandesa'],
+
+  // Obertures de flanc
+  ['c4 e5 Nc3 Nf6 Nf3 Nc6', 'A28 · Obertura Anglesa (Quatre Cavalls)'],
+  ['c4 c5 Nc3 Nc6 g3 g6 Bg2 Bg7', 'A34 · Anglesa Simètrica'],
+  ['c4 Nf6 Nc3 e6 Nf3 d5', 'A13 · Obertura Anglesa'],
+  ['Nf3 d5 g3 Nf6 Bg2 e6 O-O', 'A07 · Atac Indi de Rei / Réti'],
+  ['Nf3 d5 c4 d4', 'A09 · Obertura Réti'],
+  ['Nf3 Nf6 c4 g6 Nc3 Bg7', 'A15 · Anglesa / Réti'],
+  ['b3 e5 Bb2 Nc6 e3 Nf6', 'A01 · Atac Nimzo-Larsen'],
+  ['f4 d5 Nf3 Nf6 e3 g6', 'A03 · Obertura Bird']
 ];
 
 export const CLASSIFICATION_META = {
@@ -62,59 +105,151 @@ export const CLASSIFICATION_META = {
   blunder: { label: 'Pifiada', short: '??', color: '#fa412d', bg: 'rgba(250, 65, 45, 0.20)', symbol: '??' }
 };
 
-const PIECE_VALUE = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
+const PIECE_VALUE = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 100 };
 
-function computeMaterial(chess, color) {
-  let total = 0;
-  for (const row of chess.board()) {
-    for (const sq of row) {
-      if (sq && sq.color === color) {
-        total += PIECE_VALUE[sq.type] || 0;
+/**
+ * Static Exchange Evaluation (SEE) legal sobre una casella `targetSq` des del punt de vista
+ * del propietari de la peça situada a `targetSq` (valor negatiu = perd material si el rival hi captura).
+ *
+ * Exemple:
+ * - Cavall a c3 defensat per un peó a b2, atacat per alfil negre a b4:
+ *   Negres capturen Bxc3 (+3), Blanques bxc3 (-3) => saldo per Blanques = 0 (NO hi ha sacrifici!).
+ * - Torre a e5 atacada per un peó negre a d6 i defensada per un peó blanc a f4:
+ *   Negres capturen dxe5 (+5), Blanques fxe5 (-1) => saldo per Blanques = -4 (SACRIFICI REAL!).
+ * - Cavall a f7 atacat només pel rei negre a e8 i sense defensa:
+ *   Negres capturen Kxf7 (+3) => saldo per Blanques = -3 (SACRIFICI REAL!).
+ */
+export function staticExchangeEvalOnSquare(fen, targetSq) {
+  try {
+    const sim = new Chess(fen);
+    const victim = sim.get(targetSq);
+    if (!victim) return 0;
+
+    const ownerColor = victim.color;
+    // Assegurem que el torn al simulador és del rival del propietari per avaluar si pot guanyar la peça
+    if (sim.turn() === ownerColor) {
+      // Construïm un FEN amb el torn girat (només si el rei propi no està en escac)
+      const parts = fen.split(' ');
+      parts[1] = ownerColor === 'w' ? 'b' : 'w';
+      parts[3] = '-'; // en passant reset
+      try {
+        sim.load(parts.join(' '));
+      } catch {
+        return 0;
       }
     }
+
+    const gains = [];
+    let currentOccupantVal = PIECE_VALUE[victim.type] || 0;
+
+    // Simulem fins a 12 recaptures alternades sobre `targetSq`, sempre amb l'atacant legal de menor valor
+    for (let ply = 0; ply < 12; ply++) {
+      const legalCaptures = sim
+        .moves({ verbose: true })
+        .filter((m) => m.to === targetSq && m.captured);
+
+      if (!legalCaptures.length) break;
+
+      // Triar l'atacant de menor valor (peó < cavall/alfil < torre < dama < rei)
+      legalCaptures.sort((a, b) => (PIECE_VALUE[a.piece] || 0) - (PIECE_VALUE[b.piece] || 0));
+      const bestCap = legalCaptures[0];
+
+      gains.push(currentOccupantVal);
+      currentOccupantVal = bestCap.promotion
+        ? (PIECE_VALUE[bestCap.promotion] || 9)
+        : (PIECE_VALUE[bestCap.piece] || 0);
+
+      sim.move(bestCap);
+    }
+
+    if (!gains.length) return 0;
+
+    // Algorisme negamax clàssic de SEE: cada bàndol pot triar aturar la seqüència si li surt pitjor
+    for (let i = gains.length - 1; i > 0; i--) {
+      gains[i - 1] = Math.max(0, gains[i - 1] - gains[i]);
+    }
+
+    // gains[0] és el guany màxim del RIVAL si inicia la captura a `targetSq`
+    // Retornem el saldo per al PROPIETARI (negatiu = perd material)
+    return gains[0] === 0 ? 0 : -gains[0];
+  } catch {
+    return 0;
   }
-  return total;
 }
 
 /**
- * Heurística realista de sacrifici per detectar jugades "Brillants":
- * - No és jugada de llibre ni de les primeres 4 mig-jugades
- * - És una jugada de qualitat (winLoss <= 1.8% o és la millor)
- * - Deixa una peça valuosa (cavall, alfil, torre o dama) atacada per una peça menor o sense defensa suficient,
- *   o entrega material respecte a la jugada immediata del rival sense perdre l'avantatge.
+ * Comprova de manera rigorosa si una jugada constitueix un sacrifici real de peça (N/B/R/Q):
+ * 1) Cas A (sacrifici directe): la peça moguda (`dest`) queda amb SEE <= -2 tenint en compte el que ha capturat
+ *    (és a dir, `capturedVal + see(dest) <= -2`, per ex. capturem un peó [+1] i perdem un cavall [-3] => net -2;
+ *    o no capturem res [0] i entreguem un alfil/torre/dama => net <= -3).
+ * 2) Cas B (sacrifici d'intermezzo/desviació): una altra peça pròpia (`N/B/R/Q`) que abans NO estava perduda
+ *    (`seeBefore > -2`) ara es deixa deliberadament penjada (`seeAfter <= -2`, net <= -2).
+ *
+ * Exclou:
+ * - Intercanvis iguals (Bxc3 bxc3 => SEE = 0)
+ * - Captures d'igual/superior valor (Qxd5 cxd5 => net = +9 - 9 = 0)
+ * - Peons sacrificats simples (gambits de peó no solen ser "Brilliant" llevat de peça menor/major)
  */
-function isSacrificeMove(prevFen, currFen, moveObj, nextMovesSample) {
-  if (!moveObj || !['n', 'b', 'r', 'q'].includes(moveObj.piece)) return false;
+export function detectRealSacrifice(prevFen, currFen, moveObj) {
+  if (!moveObj || !moveObj.color) return false;
+  // No considerem promocions simples de peó com a sacrifici
+  if (moveObj.promotion) return false;
+
+  const mover = moveObj.color;
+  const capturedVal = moveObj.captured ? (PIECE_VALUE[moveObj.captured] || 0) : 0;
+
   try {
-    const after = new Chess(currFen);
-    const mover = moveObj.color;
-    const opp = mover === 'w' ? 'b' : 'w';
-    const dest = moveObj.to;
+    const afterChess = new Chess(currFen);
+    // Si la jugada és escac i mat immediat no és un sacrifici pendent
+    if (afterChess.isCheckmate()) return false;
 
-    // 1. Si una peça de valor es mou a una casella atacada per un peó rival (o atacada i no només capturant una peça més cara)
-    const oppAttacksDest = after.isAttacked ? after.isAttacked(dest, opp) : false;
-    const movedVal = PIECE_VALUE[moveObj.piece] || 0;
-    const capturedVal = moveObj.captured ? (PIECE_VALUE[moveObj.captured] || 0) : 0;
-
-    if (oppAttacksDest && movedVal > capturedVal) {
-      return true;
+    // Cas A: Sacrifici directe de la peça moguda (ha de ser peça menor o major: N, B, R, Q)
+    if (['n', 'b', 'r', 'q'].includes(moveObj.piece)) {
+      const seeAtDest = staticExchangeEvalOnSquare(currFen, moveObj.to);
+      // Net material loss si el rival accepta la captura a `dest`:
+      // Exemple 1: Bxh7+ (captura peó = +1), Kxh7 (perdem alfil = -3) => net = +1 + (-3) = -2 <= -2 => SACRIFICI!
+      // Exemple 2: Rxd5 (captura peó = +1), exd5 (perdem torre = -5) => net = -4 <= -2 => SACRIFICI!
+      // Exemple 3: Nxd5 (captura cavall = +3), cxd5 (perdem cavall = -3) => net = 0 => NO!
+      // Exemple 4: Bc4 (captura 0) atacat per alfil però defensat per peó => seeAtDest = 0 => NO!
+      // Exemple 5: Ne5 (captura 0) atacat per cavall i defensat per peó => seeAtDest = 0 => NO!
+      if (capturedVal + seeAtDest <= -2) {
+        return true;
+      }
     }
 
-    // 2. Comprovació addicional amb el material previst a la línia principal (PV):
-    // si després de la jugada el rival pot capturar i el nostre material baixa respecte abans
-    if (nextMovesSample?.length >= 1) {
-      const before = new Chess(prevFen);
-      const beforeDiff = computeMaterial(before, mover) - computeMaterial(before, opp);
-      const sim = new Chess(currFen);
-      const uci = nextMovesSample[0];
-      if (uci && uci.length >= 4) {
-        const reply = sim.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] });
-        if (reply && reply.captured) {
-          const afterDiff = computeMaterial(sim, mover) - computeMaterial(sim, opp);
-          if (beforeDiff - afterDiff >= 2) return true;
+    // Cas B: Sacrifici d'intermezzo/desviació deixant UNA ALTRA peça pròpia (N/B/R/Q) penjada
+    // (ex: jugues Nf6+ deixant la dama/torre penjada a e1 quan abans no ho estava, o ignores l'atac sobre la teva peça!)
+    const board = afterChess.board();
+    const files = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
+    for (let r = 0; r < 8; r++) {
+      for (let f = 0; f < 8; f++) {
+        const sqPiece = board[r][f];
+        if (!sqPiece || sqPiece.color !== mover) continue;
+        if (!['n', 'b', 'r', 'q'].includes(sqPiece.type)) continue;
+        const sq = `${files[f]}${8 - r}`;
+        if (sq === moveObj.to) continue;
+
+        const seeAfter = staticExchangeEvalOnSquare(currFen, sq);
+        if (capturedVal + seeAfter <= -2) {
+          // Comprovem que no estigués ja perdent exactament el mateix abans sense remei (o que abans no fos un simple canvi)
+          const beforeChess = new Chess(prevFen);
+          const hadPieceBefore = beforeChess.get(sq);
+          if (hadPieceBefore && hadPieceBefore.color === mover && hadPieceBefore.type === sqPiece.type) {
+            const seeBefore = staticExchangeEvalOnSquare(prevFen, sq);
+            // És un sacrifici actiu si abans no perdia >=2 (hem abandonat la defensa / fet desviació)
+            // O si abans estava atacada i en lloc de retirar-la fem un contraatac que la deixa sacrificada
+            if (seeBefore > -2 || (seeBefore <= -2 && moveObj.from !== sq && !moveObj.captured)) {
+              // Evitar marcar com a brillant un simple "no moc una peça que ja em capturaven" quan no té res d'especial:
+              // exigim que o bé abans NO estava perduda (`seeBefore > -2`), o bé la jugada dóna escac / crea amenaça directa
+              if (seeBefore > -2 || afterChess.inCheck()) {
+                return true;
+              }
+            }
+          }
         }
       }
     }
+
     return false;
   } catch {
     return false;
@@ -122,9 +257,9 @@ function isSacrificeMove(prevFen, currFen, moveObj, nextMovesSample) {
 }
 
 /**
- * Converteix una avaluació en centipeons (des de la perspectiva de Blanques)
+ * Converteix una avaluació en centipeons (perspectiva Blanques)
  * a probabilitat esperada de victòria (0..100).
- * Fórmula pública estàndard (sigmoide de Lichess).
+ * Fórmula sigmoide pública estàndard.
  */
 export function cpToWinPct(cp) {
   const clamped = Math.max(-1500, Math.min(1500, cp));
@@ -132,8 +267,8 @@ export function cpToWinPct(cp) {
 }
 
 /**
- * Converteix un objecte eval { type: 'cp'|'mate', value: number } (sempre perspectiva Blanques)
- * a centipeons equivalents per a càlculs de gràfic i win%.
+ * Converteix un objecte eval { type: 'cp'|'mate', value: number } (perspectiva Blanques)
+ * a centipeons equivalents per a gràfic.
  */
 export function evalToCpWhite(ev) {
   if (!ev) return 0;
@@ -146,10 +281,28 @@ export function evalToCpWhite(ev) {
 }
 
 /**
+ * Converteix una entrada d'avaluació a win% exacta per a Blanques (0..100),
+ * tractant correctament els mats forçats (~100% / ~0%) sense distorsions.
+ */
+export function evalEntryToWinWhite(entry) {
+  if (!entry) return 50;
+  if (entry.isMateTerminal) return entry.winner === 'w' ? 100 : 0;
+  if (entry.isDrawTerminal) return 50;
+  const ev = entry.eval || entry;
+  if (ev.type === 'mate') {
+    if (ev.value > 0) return 99.9 - Math.min(ev.value, 20) * 0.04;
+    if (ev.value < 0) return 0.1 + Math.min(Math.abs(ev.value), 20) * 0.04;
+    return 50;
+  }
+  return cpToWinPct(ev.value || 0);
+}
+
+/**
  * Format llegible d'una avaluació (perspectiva Blanques): "+1.4", "-0.3", "#3", "-#2"
  */
 export function formatEval(ev) {
   if (!ev) return '0.0';
+  if (ev.label) return ev.label;
   if (ev.type === 'mate') {
     return ev.value > 0 ? `#${ev.value}` : `-#${Math.abs(ev.value)}`;
   }
@@ -167,68 +320,123 @@ export function moveAccuracyFromLoss(winLoss) {
   return Math.max(0, Math.min(100, acc));
 }
 
+/**
+ * Classificació calibrada (llindars alineats amb Expected Points Lost de Chess.com).
+ */
 export function classifyMove({
   winLoss,
   isBestUciMatch,
   isBook,
   ply,
+  legalMovesCount = 20,
   isSacrifice = false,
+  isTrivialRecapture = false,
+  isMateTerminal = false,
+  isUniqueMateSacrifice = false,
   currWinMover = 50,
   prevWinMover = 50,
   secondBestGapWin = 0,
-  prevMoveWasMistakeOrBlunder = false
+  secondWinMover = 50,
+  prevMoveWasError = false,
+  missedForcedMate = false
 }) {
-  if (isBook) return 'book';
+  // 1. Llibre d'obertures (només si realment segueix la línia del llibre i no és una pifiada!)
+  if (isBook && winLoss <= 8.0) return 'book';
 
-  // Oportunitat perduda (Miss): el rival havia errat i no hem aprofitat un avantatge clar
+  // Si acabem de fer escac i mat directe (mat en 1), és la millor jugada (no "Great" ni "Brilliant")
+  if (isMateTerminal) return 'best';
+
+  // Confirmem que isBestUciMatch no pateix efecte horitzó greu (si la jugada perd >4%, val el winLoss real)
+  const confirmedBest = isBestUciMatch && winLoss <= 4.0;
+
+  // 2. Oportunitat perduda (Miss):
   if (
-    prevMoveWasMistakeOrBlunder &&
-    prevWinMover >= 68 &&
-    winLoss >= 12.0 &&
-    currWinMover >= 38
+    currWinMover >= 38 &&
+    (
+      (missedForcedMate && winLoss >= 10.0) ||
+      (prevMoveWasError && prevWinMover >= 72 && winLoss >= 15.0)
+    )
   ) {
     return 'miss';
   }
 
-  // Brillant (!!): sacrifici tàctic real que manté o guanya la posició
+  // 3. Brillant (!!):
+  // - No és obertura primerenca (ply >= 6) ni jugada forçada (legalMovesCount > 1)
+  // - Sacrifici REAL de peça verificat amb SEE (net <= -2)
+  // - Millor jugada (o pràcticament equivalent, winLoss <= 1.5%)
+  // - O bé força un mat únic sacrificant peça (`isUniqueMateSacrifice`),
+  //   o bé sense aquest sacrifici NO estaves ja guanyant de pallissa (`secondWinMover < 88`) i marca diferència (`secondBestGapWin >= 5.0`)
   if (
-    ply > 4 &&
+    ply >= 6 &&
+    legalMovesCount > 1 &&
     isSacrifice &&
-    (isBestUciMatch || winLoss <= 1.8) &&
-    currWinMover >= 45
+    (confirmedBest || winLoss <= 1.5) &&
+    currWinMover >= 48 &&
+    (isUniqueMateSacrifice || (secondWinMover < 88 && secondBestGapWin >= 5.0))
   ) {
     return 'brilliant';
   }
 
-  // Gran jugada (!): única jugada bona (molta diferència respecte la 2a millor opció de Stockfish)
+  // 4. Gran jugada (!):
+  // - Única jugada bona en una posició crítica (la 2a opció cau >= 18% de win%)
+  // - No és forçada, no és recaptura trivial, i sense ella no estaves ja guanyat de pallissa
   if (
-    ply > 4 &&
-    isBestUciMatch &&
-    secondBestGapWin >= 16.0 &&
-    currWinMover >= 42
+    ply >= 6 &&
+    legalMovesCount > 1 &&
+    !isTrivialRecapture &&
+    (confirmedBest || winLoss <= 1.0) &&
+    secondBestGapWin >= 18.0 &&
+    currWinMover >= 40 &&
+    secondWinMover < 78
   ) {
     return 'great';
   }
 
-  if (isBestUciMatch || winLoss <= 1.2) return 'best';
-  if (winLoss <= 3.2) return 'excellent';
-  if (winLoss <= 6.8) return 'good';
-  if (winLoss <= 12.0) return 'inaccuracy';
+  // 5. Classificació estàndard basada en pèrdua de probabilitat de victòria (EPL)
+  if (confirmedBest || winLoss <= 1.0) return 'best';
+  if (winLoss <= 2.5) return 'excellent';
+  if (winLoss <= 5.5) return 'good';
+  if (winLoss <= 10.0) return 'inaccuracy';
   if (winLoss <= 20.0) return 'mistake';
   return 'blunder';
 }
 
-export function findOpeningName(sanHistoryUpTo) {
+/**
+ * Retorna { openingName, isInBook }:
+ * - openingName: el nom de l'obertura més específica detectada fins ara
+ * - isInBook: TRUE només si la seqüència EXACTA encara pertany a alguna línia de OPENINGS_DB
+ */
+export function getOpeningInfo(sanHistoryUpTo) {
   const key = sanHistoryUpTo.join(' ');
-  let bestMatch = null;
-  for (const [prefix, name] of OPENINGS_DB) {
-    if (key === prefix || key.startsWith(prefix + ' ')) {
-      if (!bestMatch || prefix.length > bestMatch.prefixLen) {
-        bestMatch = { prefixLen: prefix.length, name };
+  if (!key) return { openingName: null, isInBook: false };
+
+  let bestExactOrPrefixMatch = null;
+  let isInBook = false;
+
+  for (const [line, name] of OPENINGS_DB) {
+    // La partida encara segueix exactament dins del llibre si alguna línia comença per `key`
+    if (line === key || line.startsWith(key + ' ')) {
+      isInBook = true;
+      if (!bestExactOrPrefixMatch || line.length < bestExactOrPrefixMatch.lineLen) {
+        bestExactOrPrefixMatch = { lineLen: line.length, name };
+      }
+    }
+    // O si la partida ja ha passat per aquesta línia completa (per recordar el nom de l'obertura)
+    if (key.startsWith(line + ' ')) {
+      if (!bestExactOrPrefixMatch || line.length > (bestExactOrPrefixMatch.matchedLen || 0)) {
+        bestExactOrPrefixMatch = { matchedLen: line.length, name };
       }
     }
   }
-  return bestMatch ? bestMatch.name : null;
+
+  return {
+    openingName: bestExactOrPrefixMatch ? bestExactOrPrefixMatch.name : null,
+    isInBook
+  };
+}
+
+export function findOpeningName(sanHistoryUpTo) {
+  return getOpeningInfo(sanHistoryUpTo).openingName;
 }
 
 /**
@@ -267,7 +475,6 @@ export function parsePgnToPositions(pgnText) {
   try {
     chess.loadPgn(clean);
   } catch (firstErr) {
-    // Segon intent: netejar anotacions/comentaris rars i provar només el text de jugades
     try {
       const stripped = clean
         .replace(/\{[^}]*\}/g, ' ')
@@ -297,25 +504,33 @@ export function parsePgnToPositions(pgnText) {
     uci: null,
     from: null,
     to: null,
+    piece: null,
+    captured: null,
+    promotion: null,
     color: null,
-    moveNumber: 0
+    moveNumber: 0,
+    legalMovesCount: replay.moves().length
   }];
 
   for (let i = 0; i < history.length; i++) {
     const m = history[i];
+    const legalBefore = replay.moves().length;
     replay.move(m);
-      positions.push({
-        ply: i + 1,
-        fen: replay.fen(),
-        san: m.san,
-        uci: `${m.from}${m.to}${m.promotion || ''}`,
-        from: m.from,
-        to: m.to,
-        piece: m.piece,
-        captured: m.captured || null,
-        color: m.color, // 'w' | 'b'
-        moveNumber: Math.floor(i / 2) + 1
-      });
+    positions.push({
+      ply: i + 1,
+      fen: replay.fen(),
+      san: m.san,
+      uci: `${m.from}${m.to}${m.promotion || ''}`,
+      from: m.from,
+      to: m.to,
+      piece: m.piece,
+      captured: m.captured || null,
+      promotion: m.promotion || null,
+      color: m.color,
+      moveNumber: Math.floor(i / 2) + 1,
+      legalMovesBefore: legalBefore,
+      legalMovesCount: replay.moves().length
+    });
   }
 
   return {
@@ -325,13 +540,16 @@ export function parsePgnToPositions(pgnText) {
 }
 
 /**
- * Wrapper del Web Worker local Stockfish 19 WASM.
+ * Wrapper del Web Worker local Stockfish 19 WASM amb sincronització `isready`/`readyok`
+ * i cua anti-race-condition per suportar tant anàlisi de partida com exploració en viu.
  */
 export class StockfishEngine {
   constructor() {
     this.worker = null;
     this.ready = false;
     this.aborted = false;
+    this.activeSearchCancel = null;
+    this.searchSeq = 0;
   }
 
   async init() {
@@ -365,29 +583,80 @@ export class StockfishEngine {
   }
 
   /**
-   * Analitza una posició FEN fins a `depth` amb MultiPV=2.
-   * Retorna l'avaluació principal i la 2a millor opció sempre des de la perspectiva de Blanques!
+   * Garanteix que qualsevol cerca anterior s'ha aturat completament abans de començar-ne una altra.
    */
-  async analyzeFen(fen, depth = 12) {
+  async syncReady() {
     if (!this.worker || !this.ready) await this.init();
+    if (this.activeSearchCancel) {
+      this.activeSearchCancel();
+      this.activeSearchCancel = null;
+    }
+    return new Promise((resolve) => {
+      const onMsg = (e) => {
+        if (String(e.data || '').trim() === 'readyok') {
+          this.worker.removeEventListener('message', onMsg);
+          resolve();
+        }
+      };
+      this.worker.addEventListener('message', onMsg);
+      this.worker.postMessage('stop');
+      this.worker.postMessage('isready');
+    });
+  }
+
+  /**
+   * Analitza una posició FEN fins a `depth` amb MultiPV=2.
+   * Filtra línies `upperbound`/`lowerbound` incompletes i suporta callback `onUpdate` en temps real.
+   */
+  async analyzeFen(fen, depth = 12, onUpdate = null) {
+    const seq = ++this.searchSeq;
+    await this.syncReady();
+    if (seq !== this.searchSeq) {
+      return { aborted: true };
+    }
+
     const isBlackToMove = fen.split(' ')[1] === 'b';
 
     return new Promise((resolve) => {
       let bestEval = { type: 'cp', value: 0 };
+      let bestDepth = 0;
       let secondEval = null;
+      let secondDepth = 0;
       let bestPv = [];
-      let bestMove = null;
+      let secondPv = [];
       let finished = false;
+
+      const finish = (result) => {
+        if (finished) return;
+        finished = true;
+        this.worker.removeEventListener('message', onMsg);
+        if (this.activeSearchCancel === cancel) {
+          this.activeSearchCancel = null;
+        }
+        resolve(result);
+      };
+
+      const cancel = () => {
+        try {
+          this.worker?.postMessage('stop');
+        } catch {}
+        finish({ aborted: true });
+      };
+      this.activeSearchCancel = cancel;
 
       const onMsg = (e) => {
         const line = String(e.data || '').trim();
         if (!line) return;
 
         if (line.startsWith('info ') && line.includes(' score ')) {
+          const isBound = /\b(upperbound|lowerbound)\b/.test(line);
+          const depthMatch = line.match(/\bdepth (\d+)/);
+          const lineDepth = depthMatch ? parseInt(depthMatch[1], 10) : 0;
           const mpvMatch = line.match(/\bmultipv (\d+)/);
           const mpv = mpvMatch ? parseInt(mpvMatch[1], 10) : 1;
           const cpMatch = line.match(/\bscore cp (-?\d+)/);
           const mateMatch = line.match(/\bscore mate (-?\d+)/);
+
           let parsedEval = null;
           if (mateMatch) {
             const raw = parseInt(mateMatch[1], 10);
@@ -396,32 +665,52 @@ export class StockfishEngine {
             const raw = parseInt(cpMatch[1], 10);
             parsedEval = { type: 'cp', value: isBlackToMove ? -raw : raw };
           }
+
           if (parsedEval) {
+            const pvMatch = line.match(/\bpv\s+(.+)$/);
+            const pvMoves = pvMatch ? pvMatch[1].trim().split(/\s+/) : null;
+
             if (mpv === 1) {
-              bestEval = parsedEval;
-              const pvMatch = line.match(/\bpv\s+(.+)$/);
-              if (pvMatch) bestPv = pvMatch[1].trim().split(/\s+/);
+              // Només acceptem un bound si encara no tenim cap score exacte a aquesta profunditat
+              if (!isBound || lineDepth > bestDepth) {
+                bestEval = parsedEval;
+                if (!isBound) bestDepth = lineDepth;
+                if (pvMoves) bestPv = pvMoves;
+              }
+              if (onUpdate && !isBound && lineDepth >= 6) {
+                onUpdate({
+                  depth: lineDepth,
+                  eval: bestEval,
+                  secondEval,
+                  bestMove: bestPv[0] || null,
+                  pv: bestPv,
+                  secondPv
+                });
+              }
             } else if (mpv === 2) {
-              secondEval = parsedEval;
+              if (!isBound || lineDepth > secondDepth) {
+                secondEval = parsedEval;
+                if (!isBound) secondDepth = lineDepth;
+                if (pvMoves) secondPv = pvMoves;
+              }
             }
           }
         } else if (line.startsWith('bestmove ')) {
-          if (finished) return;
-          finished = true;
-          this.worker.removeEventListener('message', onMsg);
           const parts = line.split(/\s+/);
-          bestMove = parts[1] && parts[1] !== '(none)' ? parts[1] : null;
-          resolve({
+          const bestMove = parts[1] && parts[1] !== '(none)' ? parts[1] : null;
+          finish({
+            aborted: false,
+            depth: bestDepth || depth,
             eval: bestEval,
             secondEval,
             bestMove,
-            pv: bestPv
+            pv: bestPv,
+            secondPv
           });
         }
       };
 
       this.worker.addEventListener('message', onMsg);
-      this.worker.postMessage('stop');
       this.worker.postMessage(`position fen ${fen}`);
       this.worker.postMessage(`go depth ${depth}`);
     });
@@ -429,13 +718,19 @@ export class StockfishEngine {
 
   stop() {
     this.aborted = true;
-    try {
-      this.worker?.postMessage('stop');
-    } catch {}
+    this.searchSeq++;
+    if (this.activeSearchCancel) {
+      this.activeSearchCancel();
+      this.activeSearchCancel = null;
+    } else {
+      try {
+        this.worker?.postMessage('stop');
+      } catch {}
+    }
   }
 
   terminate() {
-    this.aborted = true;
+    this.stop();
     try {
       this.worker?.postMessage('quit');
       this.worker?.terminate();
@@ -445,26 +740,27 @@ export class StockfishEngine {
   }
 }
 
-function buildMoveComment(item, classification, bestSan, prevEval, currEval) {
+export function buildMoveComment(item, classification, bestSan, prevEval, currEval) {
   if (classification === 'book') {
     return item.openingName
       ? `Jugada teòrica (${item.openingName}).`
       : 'Jugada de llibre d\'obertures.';
   }
   if (classification === 'brilliant') {
-    return 'Sacrifici brillant! Deixes material en risc però la posició surt reforçada.';
+    return 'Sacrifici brillant! Entregues material de forma tàctica i la posició surt reforçada.';
   }
   if (classification === 'great') {
     return 'Gran jugada! Era l\'única continuació bona en una posició crítica.';
   }
   if (classification === 'miss') {
     return bestSan
-      ? `Oportunitat perduda després de l'error rival. Podia aprofitar-se amb ${bestSan}.`
-      : 'Oportunitat perduda després de l\'error del rival.';
+      ? `Oportunitat perduda. Es podia aprofitar la posició amb ${bestSan}.`
+      : 'Oportunitat perduda en una posició clarament favorable.';
   }
-  if (currEval.type === 'mate') {
+  if (currEval?.type === 'mate') {
     const winningColor = currEval.value > 0 ? 'w' : 'b';
     const mateIn = Math.abs(currEval.value);
+    if (mateIn === 0) return 'Escac i mat!';
     if (winningColor === item.color) {
       return `Força escac i mat en ${mateIn}.`;
     }
@@ -474,7 +770,7 @@ function buildMoveComment(item, classification, bestSan, prevEval, currEval) {
     return 'Exactament la millor jugada de Stockfish.';
   }
   if (classification === 'excellent') {
-    return 'Una alternativa molt precisa, pràcticament igual a la millor.';
+    return 'Alternativa molt precisa, pràcticament equivalent a la millor.';
   }
   if (classification === 'good') {
     return bestSan
@@ -499,8 +795,127 @@ function buildMoveComment(item, classification, bestSan, prevEval, currEval) {
 }
 
 /**
+ * Classifica una jugada individual (usada tant en l'anàlisi completa com en variants en viu).
+ */
+export function evaluateSingleMove({
+  prevFen,
+  currFen,
+  moveObj,
+  prevEvalEntry,
+  currEvalEntry,
+  ply = 10,
+  legalMovesBefore = 20,
+  isBook = false,
+  prevMoveObj = null,
+  prevClassification = null,
+  openingName = null
+}) {
+  const prevWinWhite = evalEntryToWinWhite(prevEvalEntry);
+  const currWinWhite = evalEntryToWinWhite(currEvalEntry);
+
+  const prevWinMover = moveObj.color === 'w' ? prevWinWhite : 100 - prevWinWhite;
+  const currWinMover = moveObj.color === 'w' ? currWinWhite : 100 - currWinWhite;
+  const winLoss = Math.max(0, prevWinMover - currWinMover);
+
+  let secondBestGapWin = 0;
+  let secondWinMover = currWinMover;
+  if (prevEvalEntry?.secondEval) {
+    const secondWinWhite = evalEntryToWinWhite({ eval: prevEvalEntry.secondEval });
+    secondWinMover = moveObj.color === 'w' ? secondWinWhite : 100 - secondWinWhite;
+    secondBestGapWin = Math.max(0, prevWinMover - secondWinMover);
+  }
+
+  const isBestUciMatch = Boolean(prevEvalEntry?.bestMove && moveObj.uci === prevEvalEntry.bestMove);
+  const isTrivialRecapture = Boolean(
+    prevMoveObj &&
+    moveObj.captured &&
+    prevMoveObj.captured &&
+    moveObj.to === prevMoveObj.to
+  );
+
+  // Detectar si abans hi havia mat forçat a favor del jugador i l'ha deixat escapar
+  const prevEv = prevEvalEntry?.eval;
+  const currEv = currEvalEntry?.eval;
+  const hadForcedMate = Boolean(
+    prevEv?.type === 'mate' &&
+    ((moveObj.color === 'w' && prevEv.value > 0) || (moveObj.color === 'b' && prevEv.value < 0))
+  );
+  const stillHasForcedMate = Boolean(
+    currEvalEntry?.isMateTerminal && currEvalEntry.winner === moveObj.color ||
+    (currEv?.type === 'mate' &&
+      ((moveObj.color === 'w' && currEv.value > 0) || (moveObj.color === 'b' && currEv.value < 0)))
+  );
+  const missedForcedMate = hadForcedMate && !stillHasForcedMate;
+
+  const isSacrifice = !isBook && detectRealSacrifice(prevFen, currFen, moveObj);
+  const prevMoveWasError = ['inaccuracy', 'mistake', 'blunder'].includes(prevClassification);
+
+  // Sacrifici de mat únic (ex: 16. Qb8+! Nxb8 17. Rd8#): força mat i la 2a opció no era un mat igual/més ràpid
+  const secondEv = prevEvalEntry?.secondEval;
+  const secondAlsoFastMate = Boolean(
+    secondEv?.type === 'mate' &&
+    ((moveObj.color === 'w' && secondEv.value > 0) || (moveObj.color === 'b' && secondEv.value < 0)) &&
+    currEv?.type === 'mate' &&
+    Math.abs(secondEv.value) <= Math.abs(currEv.value) + 1
+  );
+  const isUniqueMateSacrifice = Boolean(
+    isSacrifice &&
+    stillHasForcedMate &&
+    !currEvalEntry?.isMateTerminal &&
+    !secondAlsoFastMate
+  );
+
+  const classification = classifyMove({
+    winLoss,
+    isBestUciMatch,
+    isBook,
+    ply,
+    legalMovesCount: legalMovesBefore,
+    isSacrifice,
+    isTrivialRecapture,
+    isMateTerminal: Boolean(currEvalEntry?.isMateTerminal),
+    isUniqueMateSacrifice,
+    currWinMover,
+    prevWinMover,
+    secondBestGapWin,
+    secondWinMover,
+    prevMoveWasError,
+    missedForcedMate
+  });
+
+  const bestSanList = prevEvalEntry?.pv?.length
+    ? uciLineToSan(prevFen, prevEvalEntry.pv, 5)
+    : (prevEvalEntry?.bestMove ? uciLineToSan(prevFen, [prevEvalEntry.bestMove], 1) : []);
+  const bestSan = bestSanList[0] || null;
+
+  const acc = classification === 'book' ? 100 : moveAccuracyFromLoss(winLoss);
+  const displayEval = currEvalEntry?.isMateTerminal
+    ? { type: 'mate', value: 0, winner: currEvalEntry.winner, label: 'MAT' }
+    : currEvalEntry?.eval || { type: 'cp', value: 0 };
+
+  const comment = buildMoveComment(
+    { color: moveObj.color, openingName },
+    classification,
+    bestSan,
+    prevEvalEntry?.eval,
+    currEvalEntry?.eval
+  );
+
+  return {
+    classification,
+    winLoss: Number(winLoss.toFixed(1)),
+    accuracy: Number(acc.toFixed(1)),
+    displayEval,
+    bestSan,
+    bestLineSan: bestSanList,
+    comment,
+    isSacrifice
+  };
+}
+
+/**
  * Executa l'anàlisi completa d'una partida.
- * Analitza totes les N+1 posicions una sola vegada (molt eficient!).
+ * Analitza totes les N+1 posicions una sola vegada.
  */
 export async function analyzeGame(engine, pgnText, depth = 12, onProgress = null) {
   engine.aborted = false;
@@ -513,15 +928,32 @@ export async function analyzeGame(engine, pgnText, depth = 12, onProgress = null
       throw new Error('ANALYZE_ABORTED');
     }
     const pos = positions[i];
-    // Si la posició final és escac i mat o taules per ofegament, ho calculem sense cridar Stockfish
     const chess = new Chess(pos.fen);
     if (chess.isCheckmate()) {
       const winnerIsWhite = chess.turn() === 'b';
-      evals.push({ eval: { type: 'mate', value: winnerIsWhite ? 0 : 0 }, isMateTerminal: true, winner: winnerIsWhite ? 'w' : 'b', bestMove: null, pv: [] });
+      evals.push({
+        eval: { type: 'mate', value: 0 },
+        secondEval: null,
+        isMateTerminal: true,
+        winner: winnerIsWhite ? 'w' : 'b',
+        bestMove: null,
+        pv: [],
+        secondPv: []
+      });
     } else if (chess.isDraw()) {
-      evals.push({ eval: { type: 'cp', value: 0 }, isDrawTerminal: true, bestMove: null, pv: [] });
+      evals.push({
+        eval: { type: 'cp', value: 0 },
+        secondEval: null,
+        isDrawTerminal: true,
+        bestMove: null,
+        pv: [],
+        secondPv: []
+      });
     } else {
       const res = await engine.analyzeFen(pos.fen, depth);
+      if (res.aborted || engine.aborted) {
+        throw new Error('ANALYZE_ABORTED');
+      }
       evals.push(res);
     }
 
@@ -530,18 +962,15 @@ export async function analyzeGame(engine, pgnText, depth = 12, onProgress = null
     }
   }
 
-  // Normalitzar avaluació de mat terminal per al càlcul de win%
   const toEffectiveCpWhite = (entry) => {
-    if (entry.isMateTerminal) {
-      return entry.winner === 'w' ? 1000 : -1000;
-    }
+    if (entry.isMateTerminal) return entry.winner === 'w' ? 1000 : -1000;
     if (entry.isDrawTerminal) return 0;
     return evalToCpWhite(entry.eval);
   };
 
   const sanSoFar = [];
   let lastOpeningName = null;
-  let inBook = true;
+  let stillInBook = true;
 
   const moves = [];
   const counts = {
@@ -558,66 +987,33 @@ export async function analyzeGame(engine, pgnText, depth = 12, onProgress = null
     const currEvalEntry = evals[i];
 
     sanSoFar.push(currPos.san);
-    let openingName = null;
-    if (inBook && i <= 14) {
-      openingName = findOpeningName(sanSoFar);
-      if (openingName) {
-        lastOpeningName = openingName;
-      } else if (i > 4) {
-        inBook = false;
-      }
-    } else {
-      inBook = false;
+    let isBookMove = false;
+    if (stillInBook && i <= 16) {
+      const info = getOpeningInfo(sanSoFar);
+      if (info.openingName) lastOpeningName = info.openingName;
+      isBookMove = info.isInBook;
+      if (!isBookMove) stillInBook = false;
     }
 
-    const prevWinWhite = cpToWinPct(toEffectiveCpWhite(prevEvalEntry));
-    const currWinWhite = cpToWinPct(toEffectiveCpWhite(currEvalEntry));
-
-    const prevWinMover = currPos.color === 'w' ? prevWinWhite : 100 - prevWinWhite;
-    const currWinMover = currPos.color === 'w' ? currWinWhite : 100 - currWinWhite;
-    const winLoss = Math.max(0, prevWinMover - currWinMover);
-
-    // Diferència respecte a la 2a millor opció de Stockfish (per detectar "Gran jugada / !")
-    let secondBestGapWin = 0;
-    if (prevEvalEntry.secondEval) {
-      const secondCpWhite = evalToCpWhite(prevEvalEntry.secondEval);
-      const secondWinWhite = cpToWinPct(secondCpWhite);
-      const secondWinMover = currPos.color === 'w' ? secondWinWhite : 100 - secondWinWhite;
-      secondBestGapWin = Math.max(0, prevWinMover - secondWinMover);
-    }
-
-    const isBestUciMatch = Boolean(prevEvalEntry.bestMove && currPos.uci === prevEvalEntry.bestMove);
-    const isBookMove = Boolean(openingName && i <= 12);
-    const sacrifice = !isBookMove && isSacrificeMove(prevPos.fen, currPos.fen, currPos, currEvalEntry.pv);
-    const prevWasError = prevClassification === 'mistake' || prevClassification === 'blunder';
-
-    const classification = classifyMove({
-      winLoss,
-      isBestUciMatch,
-      isBook: isBookMove,
+    const res = evaluateSingleMove({
+      prevFen: prevPos.fen,
+      currFen: currPos.fen,
+      moveObj: currPos,
+      prevEvalEntry,
+      currEvalEntry,
       ply: i,
-      isSacrifice: sacrifice,
-      currWinMover,
-      prevWinMover,
-      secondBestGapWin,
-      prevMoveWasMistakeOrBlunder: prevWasError
+      legalMovesBefore: currPos.legalMovesBefore,
+      isBook: isBookMove,
+      prevMoveObj: i > 1 ? positions[i - 1] : null,
+      prevClassification,
+      openingName: lastOpeningName
     });
-    prevClassification = classification;
 
-    const bestSanList = prevEvalEntry.pv?.length
-      ? uciLineToSan(prevPos.fen, prevEvalEntry.pv, 5)
-      : (prevEvalEntry.bestMove ? uciLineToSan(prevPos.fen, [prevEvalEntry.bestMove], 1) : []);
-    const bestSan = bestSanList[0] || null;
+    prevClassification = res.classification;
+    accuracies[currPos.color].push(res.accuracy);
+    counts[currPos.color][res.classification] += 1;
 
-    const acc = isBookMove ? 100 : moveAccuracyFromLoss(winLoss);
-    accuracies[currPos.color].push(acc);
-    counts[currPos.color][classification] += 1;
-
-    const displayEval = currEvalEntry.isMateTerminal
-      ? { type: 'mate', value: currEvalEntry.winner === 'w' ? 0 : -0, winner: currEvalEntry.winner, label: 'MAT' }
-      : currEvalEntry.eval;
-
-    const item = {
+    moves.push({
       ply: i,
       moveNumber: currPos.moveNumber,
       color: currPos.color,
@@ -625,22 +1021,27 @@ export async function analyzeGame(engine, pgnText, depth = 12, onProgress = null
       uci: currPos.uci,
       from: currPos.from,
       to: currPos.to,
+      piece: currPos.piece,
+      captured: currPos.captured,
       fen: currPos.fen,
       prevFen: prevPos.fen,
-      eval: displayEval,
+      eval: res.displayEval,
+      evalEntry: currEvalEntry,
+      prevEvalEntry,
       cpWhite: toEffectiveCpWhite(currEvalEntry),
-      winLoss: Number(winLoss.toFixed(1)),
-      accuracy: Number(acc.toFixed(1)),
-      classification,
+      winLoss: res.winLoss,
+      accuracy: res.accuracy,
+      classification: res.classification,
       bestMoveUci: prevEvalEntry.bestMove,
       bestMoveFrom: prevEvalEntry.bestMove?.slice(0, 2) || null,
       bestMoveTo: prevEvalEntry.bestMove?.slice(2, 4) || null,
-      bestSan,
-      bestLineSan: bestSanList,
-      openingName: openingName || lastOpeningName
-    };
-    item.comment = buildMoveComment(item, classification, bestSan, prevEvalEntry.eval, currEvalEntry.eval);
-    moves.push(item);
+      bestSan: res.bestSan,
+      bestLineSan: res.bestLineSan,
+      nextBestMoveUci: currEvalEntry.bestMove,
+      nextBestLineSan: currEvalEntry.pv?.length ? uciLineToSan(currPos.fen, currEvalEntry.pv, 5) : [],
+      openingName: lastOpeningName,
+      comment: res.comment
+    });
   }
 
   const avg = (arr) => arr.length ? Number((arr.reduce((a, b) => a + b, 0) / arr.length).toFixed(1)) : 0;
@@ -650,6 +1051,7 @@ export async function analyzeGame(engine, pgnText, depth = 12, onProgress = null
     openingName: lastOpeningName || headers.Opening || null,
     initialFen: positions[0].fen,
     initialEval: evals[0].eval,
+    initialEvalEntry: evals[0],
     initialCpWhite: toEffectiveCpWhite(evals[0]),
     moves,
     summary: {
@@ -687,7 +1089,6 @@ export async function fetchGameByIdFromApi(usernames, gameId) {
       if (!archRes.ok) continue;
       const archData = await archRes.json();
       const archives = archData?.archives || [];
-      // Mirem només els 3 últims mesos per ser ràpids
       for (let i = archives.length - 1; i >= Math.max(0, archives.length - 3); i--) {
         const gRes = await fetch(archives[i]);
         if (!gRes.ok) continue;

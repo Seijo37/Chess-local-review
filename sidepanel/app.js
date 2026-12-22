@@ -3,6 +3,10 @@ import { PIECE_SVG_INNER } from './pieces.js';
 import {
   StockfishEngine,
   analyzeGame,
+  evaluateSingleMove,
+  evalEntryToWinWhite,
+  evalToCpWhite,
+  uciLineToSan,
   fetchRecentChessComGames,
   fetchGameByIdFromApi,
   parsePgnToPositions,
@@ -20,7 +24,18 @@ const state = {
   rawPgn: '',
   currentPly: 0,
   flipped: false,
-  analyzing: false
+  analyzing: false,
+
+  // Interacció sobre el tauler (clic-clic i arrossegar)
+  selectedSq: null,
+  legalTargets: [],
+  pendingPromotion: null,
+  drag: null, // { from, pieceKey, x, y, moved }
+
+  // Mode variant alternativa (exploració en viu amb Stockfish)
+  // null quan som a la línia principal de la partida
+  branch: null,
+  liveAnalysisSeq: 0
 };
 
 const $ = (id) => document.getElementById(id);
@@ -56,20 +71,77 @@ function squareToCoords(sq, flipped) {
   return { x: col * 40, y: row * 40 };
 }
 
-function renderBoard() {
+function clientToBoardPoint(clientX, clientY) {
   const svg = $('boardSvg');
-  if (!state.review) return;
+  const rect = svg.getBoundingClientRect();
+  const x = ((clientX - rect.left) / rect.width) * 320;
+  const y = ((clientY - rect.top) / rect.height) * 320;
+  return { x, y };
+}
+
+function coordsToSquare(x, y, flipped) {
+  const col = Math.floor(x / 40);
+  const row = Math.floor(y / 40);
+  if (col < 0 || col > 7 || row < 0 || row > 7) return null;
+  const fIdx = flipped ? 7 - col : col;
+  const rIdx = flipped ? 7 - row : row;
+  return `${FILES[fIdx]}${RANKS[rIdx]}`;
+}
+
+/**
+ * Retorna l'estat de la posició actual (ja sigui de la partida principal o de la variant activa).
+ */
+function getActivePositionContext() {
+  if (!state.review) return null;
+
+  if (state.branch && state.branch.cursor >= 0) {
+    const node = state.branch.nodes[state.branch.cursor];
+    return {
+      isBranch: true,
+      fen: node.fen,
+      move: node,
+      evalObj: node.eval,
+      evalEntry: node.evalEntry,
+      cpWhite: node.cpWhite ?? state.branch.baseCpWhite
+    };
+  }
 
   const isInit = state.currentPly === 0;
   const move = isInit ? null : state.review.moves[state.currentPly - 1];
-  const fen = isInit ? state.review.initialFen : move.fen;
-  const chess = new Chess(fen);
+  return {
+    isBranch: false,
+    fen: isInit ? state.review.initialFen : move.fen,
+    move,
+    evalObj: isInit ? state.review.initialEval : move.eval,
+    evalEntry: isInit ? state.review.initialEvalEntry : move.evalEntry,
+    cpWhite: isInit ? state.review.initialCpWhite : move.cpWhite
+  };
+}
+
+function clearSelection() {
+  state.selectedSq = null;
+  state.legalTargets = [];
+  state.pendingPromotion = null;
+  $('promoModal').classList.add('hidden');
+}
+
+function renderBoard() {
+  const svg = $('boardSvg');
+  const ctx = getActivePositionContext();
+  if (!ctx) return;
+
+  const chess = new Chess(ctx.fen);
   const board = chess.board();
+  const move = ctx.move;
+  const targetMap = new Map(state.legalTargets.map((m) => [m.to, m]));
 
   const parts = [];
   parts.push(`<defs>
     <marker id="bestArrowHead" markerWidth="6" markerHeight="6" refX="4.5" refY="3" orient="auto">
       <path d="M0,0 L6,3 L0,6 Z" fill="#81b64c" fill-opacity="0.94" />
+    </marker>
+    <marker id="liveArrowHead" markerWidth="6" markerHeight="6" refX="4.5" refY="3" orient="auto">
+      <path d="M0,0 L6,3 L0,6 Z" fill="#5c8bb0" fill-opacity="0.94" />
     </marker>
   </defs>`);
 
@@ -81,9 +153,14 @@ function renderBoard() {
       const sqName = `${FILES[fIdx]}${RANKS[rIdx]}`;
       const isLight = (fIdx + rIdx) % 2 === 0;
       let fill = isLight ? '#eeeed2' : '#769656';
+
       if (move && (sqName === move.from || sqName === move.to)) {
         fill = isLight ? '#f6f669' : '#baca44';
       }
+      if (state.selectedSq === sqName) {
+        fill = isLight ? '#f7f786' : '#c9db52';
+      }
+
       parts.push(`<rect x="${col * 40}" y="${row * 40}" width="40" height="40" fill="${fill}" />`);
 
       // Coordenades discretes a les vores
@@ -92,6 +169,18 @@ function renderBoard() {
       }
       if (row === 7) {
         parts.push(`<text x="${col * 40 + 37}" y="317" text-anchor="end" font-size="8" font-weight="700" fill="${isLight ? '#769656' : '#eeeed2'}">${FILES[fIdx]}</text>`);
+      }
+
+      // Indicadors de jugades legals per a la peça seleccionada
+      if (targetMap.has(sqName)) {
+        const isCapture = Boolean(targetMap.get(sqName).captured);
+        const cx = col * 40 + 20;
+        const cy = row * 40 + 20;
+        if (isCapture) {
+          parts.push(`<circle cx="${cx}" cy="${cy}" r="17" fill="none" stroke="rgba(0, 0, 0, 0.24)" stroke-width="3.8" />`);
+        } else {
+          parts.push(`<circle cx="${cx}" cy="${cy}" r="6.2" fill="rgba(0, 0, 0, 0.22)" />`);
+        }
       }
     }
   }
@@ -102,34 +191,55 @@ function renderBoard() {
       const piece = board[r][f];
       if (!piece) continue;
       const sqName = `${FILES[f]}${RANKS[r]}`;
+      // Si l'usuari està arrossegant aquesta peça, la pintem a sobre al final
+      if (state.drag?.moved && state.drag.from === sqName) continue;
       const { x, y } = squareToCoords(sqName, state.flipped);
       const inner = PIECE_SVG_INNER[`${piece.color}${piece.type}`];
       if (!inner) continue;
-      parts.push(
-        `<g transform="translate(${x}, ${y}) scale(0.8889)">${inner}</g>`
-      );
+      parts.push(`<g transform="translate(${x}, ${y}) scale(0.8889)" pointer-events="none">${inner}</g>`);
     }
   }
 
-  // Fletxa verda amb la millor jugada si la jugada feta no ha estat bona/òptima
-  if (move && move.bestMoveFrom && move.bestMoveTo && move.uci !== move.bestMoveUci &&
+  // Fletxes de recomanació de Stockfish
+  if (ctx.isBranch) {
+    // En mode variant: pintem la millor continuació/resposta de Stockfish des de la posició ACTUAL
+    const nextBest = move.nextBestMoveUci;
+    if (nextBest && nextBest.length >= 4) {
+      const a = squareToCoords(nextBest.slice(0, 2), state.flipped);
+      const b = squareToCoords(nextBest.slice(2, 4), state.flipped);
+      parts.push(
+        `<line x1="${a.x + 20}" y1="${a.y + 20}" x2="${b.x + 20}" y2="${b.y + 20}" stroke="#5c8bb0" stroke-width="5.2" stroke-linecap="round" stroke-opacity="0.9" marker-end="url(#liveArrowHead)" pointer-events="none" />`
+      );
+    }
+  } else if (move && move.bestMoveFrom && move.bestMoveTo && move.uci !== move.bestMoveUci &&
       ['inaccuracy', 'mistake', 'miss', 'blunder'].includes(move.classification)) {
     const a = squareToCoords(move.bestMoveFrom, state.flipped);
     const b = squareToCoords(move.bestMoveTo, state.flipped);
     parts.push(
-      `<line x1="${a.x + 20}" y1="${a.y + 20}" x2="${b.x + 20}" y2="${b.y + 20}" stroke="#81b64c" stroke-width="5.5" stroke-linecap="round" stroke-opacity="0.9" marker-end="url(#bestArrowHead)" />`
+      `<line x1="${a.x + 20}" y1="${a.y + 20}" x2="${b.x + 20}" y2="${b.y + 20}" stroke="#81b64c" stroke-width="5.5" stroke-linecap="round" stroke-opacity="0.9" marker-end="url(#bestArrowHead)" pointer-events="none" />`
     );
   }
 
   // Badge circular de classificació a la cantonada de la casella destí
-  if (move) {
+  if (move && move.classification && CLASSIFICATION_META[move.classification]) {
     const meta = CLASSIFICATION_META[move.classification];
     const { x, y } = squareToCoords(move.to, state.flipped);
     const bx = Math.min(311, x + 32);
     const by = Math.max(9, y + 8);
     parts.push(
+      `<g pointer-events="none">` +
       `<circle cx="${bx}" cy="${by}" r="8.5" fill="${meta.color}" stroke="#171411" stroke-width="1.4" />` +
-      `<text x="${bx}" y="${by + 3.2}" text-anchor="middle" font-size="8.5" font-weight="800" fill="#171411">${meta.short}</text>`
+      `<text x="${bx}" y="${by + 3.2}" text-anchor="middle" font-size="8.5" font-weight="800" fill="#171411">${meta.short}</text>` +
+      `</g>`
+    );
+  }
+
+  // Peça fantasma mentre s'arrossega
+  if (state.drag?.moved && PIECE_SVG_INNER[state.drag.pieceKey]) {
+    const dx = state.drag.x - 20;
+    const dy = state.drag.y - 20;
+    parts.push(
+      `<g transform="translate(${dx.toFixed(1)}, ${dy.toFixed(1)}) scale(0.95)" opacity="0.92" pointer-events="none">${PIECE_SVG_INNER[state.drag.pieceKey]}</g>`
     );
   }
 
@@ -137,21 +247,22 @@ function renderBoard() {
 }
 
 function renderEvalBar() {
-  if (!state.review) return;
-  const isInit = state.currentPly === 0;
-  const ev = isInit ? state.review.initialEval : state.review.moves[state.currentPly - 1].eval;
-  const cpWhite = isInit ? state.review.initialCpWhite : state.review.moves[state.currentPly - 1].cpWhite;
-  const whitePct = cpToWinPct(cpWhite);
+  const ctx = getActivePositionContext();
+  if (!ctx) return;
+
+  const whitePct = ctx.evalEntry
+    ? evalEntryToWinWhite(ctx.evalEntry)
+    : cpToWinPct(ctx.cpWhite);
   const blackPct = 100 - whitePct;
 
   $('evalBarBlack').style.height = `${blackPct.toFixed(1)}%`;
-  const label = ev?.label || formatEval(ev);
+  const label = ctx.evalObj ? formatEval(ctx.evalObj) : '...';
   const textEl = $('evalBarText');
   textEl.textContent = label;
   if (whitePct >= 50) {
     textEl.style.top = 'auto';
     textEl.style.bottom = '4px';
-    textEl.style.color = '#1c1813';
+    textEl.style.color = '#302e2b';
     textEl.style.textShadow = '0 0 3px rgba(255,255,255,0.75)';
   } else {
     textEl.style.bottom = 'auto';
@@ -161,9 +272,44 @@ function renderEvalBar() {
   }
 }
 
+function renderBranchBar() {
+  const bar = $('branchBar');
+  if (!state.branch || !state.branch.nodes.length) {
+    bar.classList.add('hidden');
+    return;
+  }
+
+  bar.classList.remove('hidden');
+  const container = $('branchMoves');
+  container.innerHTML = state.branch.nodes.map((n, idx) => {
+    const prefix = n.color === 'w' ? `${n.moveNumber}.` : `${n.moveNumber}...`;
+    const active = idx === state.branch.cursor ? 'active' : '';
+    const tag = n.classification && CLASSIFICATION_META[n.classification]
+      ? ` <span style="color:${CLASSIFICATION_META[n.classification].color}">${CLASSIFICATION_META[n.classification].short}</span>`
+      : '';
+    return `<button class="branch-move-chip ${active}" data-bidx="${idx}">${prefix} ${n.san}${tag}</button>`;
+  }).join('');
+
+  container.querySelectorAll('.branch-move-chip').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const idx = Number(btn.dataset.bidx);
+      jumpToBranchIndex(idx);
+    });
+  });
+}
+
 function renderMoveCard() {
-  if (!state.review) return;
-  if (state.currentPly === 0) {
+  const ctx = getActivePositionContext();
+  if (!ctx) return;
+
+  const lineBox = $('bestLineBox');
+  const secondBox = $('secondLineBox');
+  const tryBestWrap = $('tryBestWrap');
+  const tryBestBtn = $('btnTryBest');
+  secondBox.classList.add('hidden');
+  tryBestWrap.classList.add('hidden');
+
+  if (!ctx.isBranch && state.currentPly === 0) {
     $('moveBadge').textContent = 'INICI';
     $('moveBadge').style.color = '#81b64c';
     $('moveBadge').style.borderColor = '#3d3a36';
@@ -171,31 +317,64 @@ function renderMoveCard() {
     $('moveSanTitle').textContent = 'Posició inicial';
     $('moveEvalPill').textContent = formatEval(state.review.initialEval);
     $('moveComment').textContent = state.review.openingName
-      ? `Obertura detectada: ${state.review.openingName}`
-      : 'Prem ► o clica qualsevol jugada per començar la revisió.';
-    $('bestLineBox').classList.add('hidden');
+      ? `Obertura detectada: ${state.review.openingName}. Pots moure peces al tauler per provar variants.`
+      : 'Prem ►, clica qualsevol jugada o mou peces al tauler per provar variants.';
+    lineBox.classList.add('hidden');
     return;
   }
 
-  const move = state.review.moves[state.currentPly - 1];
-  const meta = CLASSIFICATION_META[move.classification];
+  const move = ctx.move;
   const badge = $('moveBadge');
-  badge.textContent = `${meta.short} ${meta.label}`;
-  badge.style.color = meta.color;
-  badge.style.background = meta.bg;
-  badge.style.borderColor = meta.color;
+  if (move.classification && CLASSIFICATION_META[move.classification]) {
+    const meta = CLASSIFICATION_META[move.classification];
+    badge.textContent = `${meta.short} ${meta.label}`;
+    badge.style.color = meta.color;
+    badge.style.background = meta.bg;
+    badge.style.borderColor = meta.color;
+  } else {
+    badge.textContent = move.analyzing ? '⏳ Analitzant' : '🌿 Variant';
+    badge.style.color = '#81b64c';
+    badge.style.background = 'rgba(129, 182, 76, 0.14)';
+    badge.style.borderColor = '#81b64c';
+  }
 
   const prefix = move.color === 'w' ? `${move.moveNumber}.` : `${move.moveNumber}...`;
   $('moveSanTitle').textContent = `${prefix} ${move.san}`;
-  $('moveEvalPill').textContent = move.eval?.label || formatEval(move.eval);
-  $('moveComment').textContent = move.comment;
+  $('moveEvalPill').textContent = move.eval
+    ? formatEval(move.eval) + (move.liveDepth ? ` (d${move.liveDepth})` : '')
+    : '...';
+  $('moveComment').textContent = move.comment || 'Analitzant posició amb Stockfish...';
 
-  const lineBox = $('bestLineBox');
-  if (move.bestLineSan?.length && ['inaccuracy', 'mistake', 'miss', 'blunder', 'good'].includes(move.classification)) {
-    lineBox.textContent = `Millor línia Stockfish: ${move.bestLineSan.join(' ')}`;
-    lineBox.classList.remove('hidden');
+  if (ctx.isBranch) {
+    if (move.nextBestLineSan?.length) {
+      lineBox.textContent = `#1 (${formatEval(move.eval)}): ${move.nextBestLineSan.join(' ')}`;
+      lineBox.classList.remove('hidden');
+    } else {
+      lineBox.classList.add('hidden');
+    }
+    if (move.nextSecondLineSan?.length) {
+      const ev2 = move.evalEntry?.secondEval ? formatEval(move.evalEntry.secondEval) : '';
+      secondBox.textContent = `#2${ev2 ? ` (${ev2})` : ''}: ${move.nextSecondLineSan.join(' ')}`;
+      secondBox.classList.remove('hidden');
+    }
+    if (move.nextBestMoveUci && move.nextBestLineSan?.[0]) {
+      tryBestBtn.textContent = `▶ Seguir línia: ${move.nextBestLineSan[0]}`;
+      tryBestBtn.dataset.action = 'play-next-best';
+      tryBestWrap.classList.remove('hidden');
+    }
   } else {
-    lineBox.classList.add('hidden');
+    if (move.bestLineSan?.length && ['inaccuracy', 'mistake', 'miss', 'blunder', 'good'].includes(move.classification)) {
+      lineBox.textContent = `Millor línia Stockfish: ${move.bestLineSan.join(' ')}`;
+      lineBox.classList.remove('hidden');
+    } else {
+      lineBox.classList.add('hidden');
+    }
+    if (move.bestMoveUci && move.bestSan && move.uci !== move.bestMoveUci &&
+        ['inaccuracy', 'mistake', 'miss', 'blunder'].includes(move.classification)) {
+      tryBestBtn.textContent = `▶ Provar millor jugada: ${move.bestSan}`;
+      tryBestBtn.dataset.action = 'try-best-alt';
+      tryBestWrap.classList.remove('hidden');
+    }
   }
 }
 
@@ -209,7 +388,7 @@ function renderChart() {
 
   const mapX = (i) => (i / n) * W;
   const mapY = (cp) => {
-    const win = cpToWinPct(cp); // 0..100
+    const win = cpToWinPct(cp);
     return H - (win / 100) * (H - 8) - 4;
   };
 
@@ -275,7 +454,7 @@ function renderMovesTable() {
     const cellHtml = (m) => {
       if (!m) return `<div></div>`;
       const meta = CLASSIFICATION_META[m.classification];
-      const active = m.ply === state.currentPly ? 'active' : '';
+      const active = !state.branch && m.ply === state.currentPly ? 'active' : '';
       return `
         <button class="move-cell ${active}" data-ply="${m.ply}">
           <span>${m.san}</span>
@@ -311,17 +490,23 @@ function renderMovesTable() {
 }
 
 function updateNavButtons() {
-  const maxPly = state.review ? state.review.moves.length : 0;
+  if (!state.review) return;
+  if (state.branch) {
+    $('btnFirst').disabled = false;
+    $('btnPrev').disabled = false;
+    $('btnNext').disabled = state.branch.cursor >= state.branch.nodes.length - 1;
+    $('btnLast').disabled = state.branch.cursor >= state.branch.nodes.length - 1;
+    return;
+  }
+  const maxPly = state.review.moves.length;
   $('btnFirst').disabled = state.currentPly <= 0;
   $('btnPrev').disabled = state.currentPly <= 0;
   $('btnNext').disabled = state.currentPly >= maxPly;
   $('btnLast').disabled = state.currentPly >= maxPly;
 }
 
-function goToPly(ply) {
-  if (!state.review) return;
-  const maxPly = state.review.moves.length;
-  state.currentPly = Math.max(0, Math.min(maxPly, ply));
+function renderAllViews() {
+  renderBranchBar();
   renderBoard();
   renderEvalBar();
   renderMoveCard();
@@ -330,9 +515,346 @@ function goToPly(ply) {
   updateNavButtons();
 }
 
+function stopLiveAnalysis() {
+  state.liveAnalysisSeq++;
+  if (!state.analyzing) {
+    state.engine.stop();
+    state.engine.aborted = false;
+  }
+}
+
+function exitBranch(targetPly = null) {
+  stopLiveAnalysis();
+  clearSelection();
+  const ply = targetPly !== null
+    ? targetPly
+    : (state.branch ? state.branch.basePly : state.currentPly);
+  state.branch = null;
+  const maxPly = state.review ? state.review.moves.length : 0;
+  state.currentPly = Math.max(0, Math.min(maxPly, ply));
+  renderAllViews();
+}
+
+function goToPly(ply) {
+  if (!state.review) return;
+  exitBranch(ply);
+}
+
+function jumpToBranchIndex(idx) {
+  if (!state.branch) return;
+  clearSelection();
+  if (idx < 0) {
+    exitBranch(state.branch.basePly);
+    return;
+  }
+  state.branch.cursor = Math.min(idx, state.branch.nodes.length - 1);
+  renderAllViews();
+  const node = state.branch.nodes[state.branch.cursor];
+  if (node && !node.evalEntry && !state.analyzing) {
+    analyzeBranchNodeLive(state.branch.cursor);
+  }
+}
+
+/**
+ * Executa una jugada manual de l'usuari sobre la posició actual.
+ */
+function playUserMove(from, to, promotion = undefined) {
+  const ctx = getActivePositionContext();
+  if (!ctx || state.analyzing) return;
+
+  const chess = new Chess(ctx.fen);
+  const legalBefore = chess.moves().length;
+  const move = chess.move({ from, to, promotion });
+  if (!move) return;
+
+  clearSelection();
+  const uci = `${move.from}${move.to}${move.promotion || ''}`;
+
+  // Si som a la línia principal i hem jugat exactament la jugada següent de la partida, avancem normalment
+  if (!state.branch) {
+    const nextMain = state.review.moves[state.currentPly];
+    if (nextMain && nextMain.uci === uci) {
+      goToPly(state.currentPly + 1);
+      return;
+    }
+  }
+
+  // Si som en una variant i ja existia exactament aquesta jugada com a següent pas de la variant, avancem
+  if (state.branch) {
+    const nextBranch = state.branch.nodes[state.branch.cursor + 1];
+    if (nextBranch && nextBranch.uci === uci) {
+      jumpToBranchIndex(state.branch.cursor + 1);
+      return;
+    }
+  }
+
+  // Creem o bifurquem la variant alternativa
+  if (!state.branch) {
+    const basePly = state.currentPly;
+    const baseMove = basePly === 0 ? null : state.review.moves[basePly - 1];
+    state.branch = {
+      basePly,
+      baseFen: ctx.fen,
+      baseEvalEntry: ctx.evalEntry,
+      baseCpWhite: ctx.cpWhite,
+      baseMoveObj: baseMove,
+      baseClassification: baseMove?.classification || null,
+      nodes: [],
+      cursor: -1
+    };
+  } else {
+    // Tallem la cua futura si estem bifurcant des del mig d'una variant
+    state.branch.nodes = state.branch.nodes.slice(0, state.branch.cursor + 1);
+  }
+
+  const prevNode = state.branch.cursor >= 0 ? state.branch.nodes[state.branch.cursor] : null;
+  const prevPly = prevNode ? prevNode.ply : state.branch.basePly;
+  const newPly = prevPly + 1;
+  const moveNumber = Math.floor((newPly - 1) / 2) + 1;
+
+  const newNode = {
+    ply: newPly,
+    moveNumber,
+    color: move.color,
+    san: move.san,
+    uci,
+    from: move.from,
+    to: move.to,
+    piece: move.piece,
+    captured: move.captured || null,
+    promotion: move.promotion || null,
+    prevFen: ctx.fen,
+    fen: chess.fen(),
+    legalMovesBefore: legalBefore,
+    eval: null,
+    evalEntry: null,
+    cpWhite: ctx.cpWhite,
+    liveDepth: 0,
+    nextBestMoveUci: null,
+    nextBestLineSan: [],
+    nextSecondLineSan: [],
+    classification: null,
+    comment: 'Analitzant variant en viu amb Stockfish 19...',
+    analyzing: true
+  };
+
+  state.branch.nodes.push(newNode);
+  state.branch.cursor = state.branch.nodes.length - 1;
+  renderAllViews();
+  analyzeBranchNodeLive(state.branch.cursor);
+}
+
+/**
+ * Analitza en temps real un node de la variant amb Stockfish 19 WASM (MultiPV=2)
+ * i va actualitzant la barra d'avaluació, fletxa i classificació a cada profunditat.
+ */
+async function analyzeBranchNodeLive(nodeIndex) {
+  if (!state.branch || state.analyzing) return;
+  const node = state.branch.nodes[nodeIndex];
+  if (!node) return;
+
+  const mySeq = ++state.liveAnalysisSeq;
+  const targetDepth = Math.min(16, Math.max(12, Number($('depthSelect').value) || 12));
+
+  const prevEvalEntry = nodeIndex === 0
+    ? state.branch.baseEvalEntry
+    : state.branch.nodes[nodeIndex - 1]?.evalEntry;
+  const prevMoveObj = nodeIndex === 0
+    ? state.branch.baseMoveObj
+    : state.branch.nodes[nodeIndex - 1];
+  const prevClass = nodeIndex === 0
+    ? state.branch.baseClassification
+    : state.branch.nodes[nodeIndex - 1]?.classification;
+
+  const chess = new Chess(node.fen);
+  const applyEvalEntry = (entry, depthReached, isFinal) => {
+    if (mySeq !== state.liveAnalysisSeq || !state.branch) return;
+    node.evalEntry = entry;
+    node.liveDepth = depthReached;
+    node.analyzing = !isFinal;
+    node.cpWhite = entry.isMateTerminal
+      ? (entry.winner === 'w' ? 1000 : -1000)
+      : (entry.isDrawTerminal ? 0 : evalToCpWhite(entry.eval));
+    node.eval = entry.isMateTerminal
+      ? { type: 'mate', value: 0, winner: entry.winner, label: 'MAT' }
+      : entry.eval;
+    node.nextBestMoveUci = entry.bestMove || entry.pv?.[0] || null;
+    node.nextBestLineSan = entry.pv?.length ? uciLineToSan(node.fen, entry.pv, 6) : [];
+    node.nextSecondLineSan = entry.secondPv?.length ? uciLineToSan(node.fen, entry.secondPv, 5) : [];
+
+    if (prevEvalEntry) {
+      const graded = evaluateSingleMove({
+        prevFen: node.prevFen,
+        currFen: node.fen,
+        moveObj: node,
+        prevEvalEntry,
+        currEvalEntry: entry,
+        ply: node.ply,
+        legalMovesBefore: node.legalMovesBefore,
+        isBook: false,
+        prevMoveObj,
+        prevClassification: prevClass
+      });
+      node.classification = graded.classification;
+      node.comment = graded.comment;
+    } else {
+      node.comment = `Variant avaluada (${formatEval(node.eval)}).`;
+    }
+
+    if (state.branch && state.branch.cursor === nodeIndex) {
+      renderBranchBar();
+      renderBoard();
+      renderEvalBar();
+      renderMoveCard();
+    }
+  };
+
+  if (chess.isCheckmate()) {
+    const winner = chess.turn() === 'b' ? 'w' : 'b';
+    applyEvalEntry({ eval: { type: 'mate', value: 0 }, secondEval: null, isMateTerminal: true, winner, bestMove: null, pv: [], secondPv: [] }, 0, true);
+    return;
+  }
+  if (chess.isDraw()) {
+    applyEvalEntry({ eval: { type: 'cp', value: 0 }, secondEval: null, isDrawTerminal: true, bestMove: null, pv: [], secondPv: [] }, 0, true);
+    return;
+  }
+
+  try {
+    state.engine.aborted = false;
+    await state.engine.init();
+    const res = await state.engine.analyzeFen(node.fen, targetDepth, (partial) => {
+      applyEvalEntry(partial, partial.depth, false);
+    });
+    if (res && !res.aborted) {
+      applyEvalEntry(res, res.depth || targetDepth, true);
+    }
+  } catch (err) {
+    if (mySeq === state.liveAnalysisSeq && state.branch) {
+      node.analyzing = false;
+      node.comment = `No s'ha pogut analitzar la variant: ${err.message || err}`;
+      renderMoveCard();
+    }
+  }
+}
+
+function showPromotionPicker(from, to, color) {
+  state.pendingPromotion = { from, to, color };
+  const modal = $('promoModal');
+  const pieces = ['q', 'r', 'b', 'n'];
+  modal.innerHTML = pieces.map((p) => `
+    <button class="promo-btn" data-promo="${p}" title="Coronar a ${p.toUpperCase()}">
+      <svg viewBox="0 0 45 45" width="40" height="40">${PIECE_SVG_INNER[`${color}${p}`]}</svg>
+    </button>
+  `).join('');
+  modal.classList.remove('hidden');
+
+  modal.querySelectorAll('.promo-btn').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const promo = btn.dataset.promo;
+      const pending = state.pendingPromotion;
+      clearSelection();
+      if (pending) playUserMove(pending.from, pending.to, promo);
+    });
+  });
+}
+
+function tryExecuteMove(from, to) {
+  const ctx = getActivePositionContext();
+  if (!ctx) return false;
+  const chess = new Chess(ctx.fen);
+  const matching = chess.moves({ square: from, verbose: true }).filter((m) => m.to === to);
+  if (!matching.length) return false;
+
+  // Si és coronació, ensenyem el selector ràpid
+  if (matching.some((m) => m.promotion)) {
+    showPromotionPicker(from, to, chess.turn());
+    return true;
+  }
+
+  playUserMove(from, to);
+  return true;
+}
+
+function setupBoardInteraction() {
+  const svg = $('boardSvg');
+
+  svg.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || !state.review || state.analyzing) return;
+    const ctx = getActivePositionContext();
+    if (!ctx) return;
+
+    const pt = clientToBoardPoint(e.clientX, e.clientY);
+    const sq = coordsToSquare(pt.x, pt.y, state.flipped);
+    if (!sq) return;
+
+    // Si ja hi havia una peça seleccionada i cliquem un destí legal -> executem!
+    if (state.selectedSq && state.legalTargets.some((m) => m.to === sq)) {
+      tryExecuteMove(state.selectedSq, sq);
+      return;
+    }
+
+    const chess = new Chess(ctx.fen);
+    const piece = chess.get(sq);
+    if (piece && piece.color === chess.turn()) {
+      const moves = chess.moves({ square: sq, verbose: true });
+      state.selectedSq = sq;
+      state.legalTargets = moves;
+      state.drag = {
+        from: sq,
+        pieceKey: `${piece.color}${piece.type}`,
+        startX: pt.x,
+        startY: pt.y,
+        x: pt.x,
+        y: pt.y,
+        moved: false
+      };
+      try { svg.setPointerCapture(e.pointerId); } catch {}
+      renderBoard();
+    } else {
+      clearSelection();
+      renderBoard();
+    }
+  });
+
+  svg.addEventListener('pointermove', (e) => {
+    if (!state.drag) return;
+    const pt = clientToBoardPoint(e.clientX, e.clientY);
+    const dist = Math.hypot(pt.x - state.drag.startX, pt.y - state.drag.startY);
+    if (dist > 4) state.drag.moved = true;
+    state.drag.x = pt.x;
+    state.drag.y = pt.y;
+    if (state.drag.moved) renderBoard();
+  });
+
+  const finishDrag = (e) => {
+    if (!state.drag) return;
+    const dragInfo = state.drag;
+    state.drag = null;
+    try { svg.releasePointerCapture(e.pointerId); } catch {}
+
+    if (dragInfo.moved) {
+      const pt = clientToBoardPoint(e.clientX, e.clientY);
+      const destSq = coordsToSquare(pt.x, pt.y, state.flipped);
+      if (destSq && destSq !== dragInfo.from && tryExecuteMove(dragInfo.from, destSq)) {
+        return;
+      }
+      clearSelection();
+      renderBoard();
+    }
+  };
+
+  svg.addEventListener('pointerup', finishDrag);
+  svg.addEventListener('pointercancel', finishDrag);
+}
+
 async function runAnalysis(pgn) {
   if (state.analyzing) return;
   showAlert('');
+  stopLiveAnalysis();
+  clearSelection();
+  state.branch = null;
+
   const depth = Number($('depthSelect').value) || 12;
   state.analyzing = true;
   state.rawPgn = pgn;
@@ -382,7 +904,6 @@ async function handleReadCurrentTab() {
       return;
     }
 
-    // 1. Si tenim un PGN del DOM, comprovem que sigui realment vàlid abans d'analitzar-lo
     if (resp.pgn) {
       try {
         parsePgnToPositions(resp.pgn);
@@ -390,11 +911,10 @@ async function handleReadCurrentTab() {
         await runAnalysis(resp.pgn);
         return;
       } catch {
-        // Si falla el PGN reconstruït del DOM (p. ex. icones de peça), provem l'API oficial per gameId
+        // Fallback cap a l'API oficial per gameId
       }
     }
 
-    // 2. Fallback automàtic: buscar la partida exacta a l'API pública oficial de Chess.com
     if (resp.gameId && resp.usernames?.length) {
       showAlert('Cercant el PGN oficial de la partida a l\'API pública de Chess.com...', 'info');
       const apiPgn = await fetchGameByIdFromApi(resp.usernames, resp.gameId);
@@ -405,7 +925,6 @@ async function handleReadCurrentTab() {
       }
     }
 
-    // 3. Fallback manual: si tenim usernames, oferim carregar via API pública
     if (resp.usernames?.length) {
       $('usernameInput').value = resp.usernames[0];
       showAlert('No s\'ha pogut llegir el PGN directe de la pàgina. Clica "Carregar" a "Les meves partides" per agafar-lo via l\'API oficial.', 'info');
@@ -468,6 +987,44 @@ function switchTab(tabId) {
   document.querySelectorAll('.tab-panel').forEach((p) => p.classList.toggle('active', p.id === tabId));
 }
 
+function stepPrev() {
+  if (!state.review) return;
+  if (state.branch) {
+    jumpToBranchIndex(state.branch.cursor - 1);
+  } else {
+    goToPly(state.currentPly - 1);
+  }
+}
+
+function stepNext() {
+  if (!state.review) return;
+  if (state.branch) {
+    if (state.branch.cursor < state.branch.nodes.length - 1) {
+      jumpToBranchIndex(state.branch.cursor + 1);
+    }
+  } else {
+    goToPly(state.currentPly + 1);
+  }
+}
+
+function stepFirst() {
+  if (!state.review) return;
+  if (state.branch) {
+    exitBranch(state.branch.basePly);
+  } else {
+    goToPly(0);
+  }
+}
+
+function stepLast() {
+  if (!state.review) return;
+  if (state.branch) {
+    jumpToBranchIndex(state.branch.nodes.length - 1);
+  } else {
+    goToPly(state.review.moves.length);
+  }
+}
+
 async function init() {
   const stored = await chrome.storage.local.get(['depth', 'chessUsername']);
   if (stored.depth) $('depthSelect').value = String(stored.depth);
@@ -497,11 +1054,29 @@ async function init() {
   });
 
   $('btnStop').addEventListener('click', () => state.engine.stop());
-  $('btnFirst').addEventListener('click', () => goToPly(0));
-  $('btnPrev').addEventListener('click', () => goToPly(state.currentPly - 1));
-  $('btnNext').addEventListener('click', () => goToPly(state.currentPly + 1));
-  $('btnLast').addEventListener('click', () => {
-    if (state.review) goToPly(state.review.moves.length);
+  $('btnFirst').addEventListener('click', stepFirst);
+  $('btnPrev').addEventListener('click', stepPrev);
+  $('btnNext').addEventListener('click', stepNext);
+  $('btnLast').addEventListener('click', stepLast);
+
+  $('btnBranchUndo').addEventListener('click', stepPrev);
+  $('btnBranchExit').addEventListener('click', () => exitBranch());
+
+  $('btnTryBest').addEventListener('click', () => {
+    const ctx = getActivePositionContext();
+    if (!ctx || !ctx.move) return;
+    const action = $('btnTryBest').dataset.action;
+
+    if (action === 'play-next-best' && ctx.move.nextBestMoveUci) {
+      const u = ctx.move.nextBestMoveUci;
+      playUserMove(u.slice(0, 2), u.slice(2, 4), u[4]);
+    } else if (action === 'try-best-alt' && !ctx.isBranch && ctx.move.bestMoveUci) {
+      // Tornem a la posició anterior (basePly = currentPly - 1) i juguem la millor jugada de Stockfish
+      const bestUci = ctx.move.bestMoveUci;
+      const prevPly = state.currentPly - 1;
+      goToPly(prevPly);
+      playUserMove(bestUci.slice(0, 2), bestUci.slice(2, 4), bestUci[4]);
+    }
   });
 
   $('btnFlip').addEventListener('click', () => {
@@ -523,11 +1098,14 @@ async function init() {
   document.addEventListener('keydown', (e) => {
     if (!state.review) return;
     if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) return;
-    if (e.key === 'ArrowLeft') { e.preventDefault(); goToPly(state.currentPly - 1); }
-    else if (e.key === 'ArrowRight') { e.preventDefault(); goToPly(state.currentPly + 1); }
-    else if (e.key === 'Home') { e.preventDefault(); goToPly(0); }
-    else if (e.key === 'End') { e.preventDefault(); goToPly(state.review.moves.length); }
+    if (e.key === 'ArrowLeft') { e.preventDefault(); stepPrev(); }
+    else if (e.key === 'ArrowRight') { e.preventDefault(); stepNext(); }
+    else if (e.key === 'Home') { e.preventDefault(); stepFirst(); }
+    else if (e.key === 'End') { e.preventDefault(); stepLast(); }
+    else if (e.key === 'Escape' && state.branch) { e.preventDefault(); exitBranch(); }
   });
+
+  setupBoardInteraction();
 }
 
 init();
