@@ -1,0 +1,51 @@
+{
+  "manifest_version": 3,
+  "name": "Chess Local Review",
+  "version": "1.0.0",
+  "description": "Analitzador de partides acabades de Chess.com 100% local amb Stockfish WASM. Sense subscripcions, sense servidors externs i respectuós amb el Fair Play.",
+  "permissions": [
+    "sidePanel",
+    "tabs",
+    "storage"
+  ],
+  "host_permissions": [
+    "https://www.chess.com/*",
+    "https://api.chess.com/*"
+  ],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
+  },
+  "action": {
+    "default_title": "Obrir Chess Local Review",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon-16.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "side_panel": {
+    "default_path": "sidepanel/index.html"
+  },
+  "background": {
+    "service_worker": "service-worker.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.chess.com/game/*",
+        "https://www.chess.com/live/game/*",
+        "https://www.chess.com/daily/game/*",
+        "https://www.chess.com/analysis*"
+      ],
+      "js": [
+        "content/chesscom-reader.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}

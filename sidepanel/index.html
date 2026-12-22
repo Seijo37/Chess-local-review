@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="ca">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Chess Local Review</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <img src="../icons/icon-48.png" alt="Logo" class="brand-icon" />
+        <div>
+          <h1>Chess Local Review</h1>
+          <span class="subtitle">Stockfish 19 WASM · 100% local</span>
+        </div>
+      </div>
+      <div class="depth-wrap" title="Profunditat d'anàlisi de Stockfish">
+        <select id="depthSelect" aria-label="Profunditat d'anàlisi">
+          <option value="10">Ràpida (d10)</option>
+          <option value="12" selected>Equilibrada (d12)</option>
+          <option value="14">Profunda (d14)</option>
+          <option value="16">Màxima (d16)</option>
+        </select>
+      </div>
+    </header>
+
+    <section class="source-card">
+      <div class="tabs" role="tablist">
+        <button class="tab active" data-tab="tab-current" role="tab">Pestanya</button>
+        <button class="tab" data-tab="tab-api" role="tab">Les meves partides</button>
+        <button class="tab" data-tab="tab-pgn" role="tab">PGN manual</button>
+      </div>
+
+      <div id="tab-current" class="tab-panel active">
+        <p class="hint" id="tabStatusText">
+          Obre una partida <strong>acabada</strong> a Chess.com i prem el botó.
+        </p>
+        <button id="btnReadTab" class="btn primary full">
+          Analitzar partida actual
+        </button>
+      </div>
+
+      <div id="tab-api" class="tab-panel">
+        <div class="inline-form">
+          <input id="usernameInput" type="text" placeholder="Usuari de Chess.com" autocomplete="off" />
+          <button id="btnLoadGames" class="btn secondary">Carregar</button>
+        </div>
+        <div id="gamesList" class="games-list"></div>
+      </div>
+
+      <div id="tab-pgn" class="tab-panel">
+        <textarea id="pgnInput" rows="4" placeholder="Enganxa aquí el PGN de la partida..."></textarea>
+        <button id="btnAnalyzePgn" class="btn primary full">Analitzar PGN</button>
+      </div>
+    </section>
+
+    <div id="alertBox" class="alert hidden" role="alert"></div>
+
+    <section id="progressCard" class="progress-card hidden">
+      <div class="progress-header">
+        <span id="progressLabel">Iniciant Stockfish 19 WASM...</span>
+        <span id="progressCount">0 / 0</span>
+      </div>
+      <div class="progress-track">
+        <div id="progressFill" class="progress-fill"></div>
+      </div>
+      <button id="btnStop" class="btn ghost small">Aturar anàlisi</button>
+    </section>
+
+    <main id="reviewView" class="review-view hidden">
+      <section class="summary-card">
+        <div class="accuracy-row">
+          <div class="player-acc white">
+            <div class="player-name" id="whiteName">Blanques</div>
+            <div class="acc-value" id="whiteAcc">—</div>
+            <div class="acc-label">Precisió</div>
+          </div>
+          <div class="result-pill">
+            <div id="gameResult">*</div>
+            <span id="openingLabel" class="opening-label"></span>
+          </div>
+          <div class="player-acc black">
+            <div class="player-name" id="blackName">Negres</div>
+            <div class="acc-value" id="blackAcc">—</div>
+            <div class="acc-label">Precisió</div>
+          </div>
+        </div>
+        <div class="counts-grid" id="countsGrid"></div>
+        <div class="summary-actions">
+          <button id="btnFlip" class="btn ghost small">⇄ Girar tauler</button>
+          <button id="btnLichess" class="btn ghost small">↗ Copiar per a Lichess</button>
+        </div>
+      </section>
+
+      <section class="board-section">
+        <div class="eval-bar-wrap" title="Avaluació de Stockfish">
+          <div class="eval-bar">
+            <div id="evalBarBlack" class="eval-bar-black"></div>
+            <div id="evalBarText" class="eval-bar-text">0.0</div>
+          </div>
+        </div>
+        <div class="board-wrap">
+          <svg id="boardSvg" viewBox="0 0 320 320" role="img" aria-label="Tauler d'escacs"></svg>
+        </div>
+      </section>
+
+      <section class="controls-bar">
+        <button id="btnFirst" class="nav-btn" title="Inici (Home)">|◄</button>
+        <button id="btnPrev" class="nav-btn" title="Anterior (←)">◄</button>
+        <button id="btnNext" class="nav-btn" title="Següent (→)">►</button>
+        <button id="btnLast" class="nav-btn" title="Final (End)">►|</button>
+      </section>
+
+      <section class="move-card" id="moveCard">
+        <div class="move-card-top">
+          <span id="moveBadge" class="move-badge">—</span>
+          <span id="moveSanTitle" class="move-san-title">Posició inicial</span>
+          <span id="moveEvalPill" class="eval-pill">0.0</span>
+        </div>
+        <p id="moveComment" class="move-comment">
+          Fes servir les fletxes o clica qualsevol jugada per revisar-la.
+        </p>
+        <div id="bestLineBox" class="best-line hidden"></div>
+      </section>
+
+      <section class="chart-card">
+        <div class="section-title">Gràfic d'avaluació</div>
+        <svg id="evalChart" viewBox="0 0 360 90" preserveAspectRatio="none"></svg>
+      </section>
+
+      <section class="moves-card">
+        <div class="section-title">Jugades de la partida</div>
+        <div id="movesTable" class="moves-table"></div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      Només per a partides acabades · Fair Play segur · Dades locals
+    </footer>
+  </div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
