@@ -17,10 +17,11 @@ Funciona amb **Stockfish 19 Lite WASM** (`~1,85 MB`, single-threaded) executat d
   3. **PGN manual:** Enganxa qualsevol PGN amb neteja automàtica de comentaris `{[%clk ...]}` i anotacions.
 - **Revisió estil *Game Review*:**
   - **Precisió (%)** per a Blanques i Negres calculada a partir de la pèrdua esperada de victòria (*win % loss*).
-  - **Classificació de jugades:** `Brillant (!!)`, `Gran jugada (!)`, `Millor (★)`, `Excel·lent (✓)`, `Bona (·)`, `Llibre (L)`, `Imprecisió (?! )`, `Error (?)`, `Oportunitat (×)` i `Pifiada (??)`.
-  - **Tauler SVG interactiu (mode variant en viu):** Pots **clicar o arrossegar peces** des de qualsevol posició per provar jugades alternatives (inclòs selector de coronació i botó **Provar millor jugada**). Stockfish 19 analitza la variant en temps real (`MultiPV = 2`) actualitzant la barra d'avaluació, la fletxa de millor continuació i la classificació de la jugada provada, amb botons per desfer o tornar a la partida original.
-  - **Barra d'avaluació** vertical dinàmica i **gràfic SVG d'avaluació** clicable.
-  - **Navegació completa** amb botons i dreceres de teclat (`←`, `→`, `Home`, `End`, `Esc` per sortir de la variant).
+  - **Requadres de Performance (Elo estimat i ACPL)** + valoració per **fases de la partida** (*Obertura · Mig joc · Final*).
+  - **Classificació de jugades (10 tipus clicables):** `Brillant (!!)`, `Gran jugada (!)`, `Millor (★)`, `Excel·lent (✓)`, `Bona (·)`, `Llibre (L)`, `Imprecisió (?!)`, `Error (?)`, `Oportunitat (×)` i `Pifiada (??)`. Clicar qualsevol xip del resum salta directament a la següent jugada d'aquell tipus.
+  - **Tauler SVG interactiu (mode variant en viu):** Pots **clicar o arrossegar peces** des de qualsevol posició per provar jugades alternatives (inclòs selector de coronació, ressaltat de rei en escac, franges de jugadors amb peces capturades / avantatge de material `+N`, gir automàtic si jugues amb Negres i botó **Provar millor jugada**). Stockfish 19 analitza la variant en temps real (`MultiPV = 2`) actualitzant la barra d'avaluació, la fletxa de millor continuació i la classificació de la jugada provada, amb botons per desfer o tornar a la partida original.
+  - **Barra d'avaluació** vertical dinàmica (que gira sincronitzada amb el tauler) i **gràfic SVG d'avaluació** clicable.
+  - **Navegació completa** amb botons i dreceres de teclat (`←`, `→`, `Home`, `End`, `Esc` per sortir de la variant o cancel·lar coronació).
   - **Selector de profunditat:** Ràpida (`d10`), Equilibrada (`d12`), Profunda (`d14`) i Màxima (`d16`).
   - **Exportació ràpida:** Botó per copiar el PGN i obrir `lichess.org/paste`.
 

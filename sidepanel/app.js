@@ -6,6 +6,7 @@ import {
   evaluateSingleMove,
   evalEntryToWinWhite,
   evalToCpWhite,
+  getMaterialInfo,
   uciLineToSan,
   fetchRecentChessComGames,
   fetchGameByIdFromApi,
@@ -17,6 +18,20 @@ import {
 
 const FILES = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
 const RANKS = ['8', '7', '6', '5', '4', '3', '2', '1'];
+
+const CAPTURED_GLYPH = {
+  q: '♛',
+  r: '♜',
+  b: '♝',
+  n: '♞',
+  p: '♟'
+};
+
+const PHASE_LABELS = [
+  ['opening', 'Obertura'],
+  ['middlegame', 'Mig joc'],
+  ['endgame', 'Final']
+];
 
 const state = {
   engine: new StockfishEngine(),
@@ -30,10 +45,9 @@ const state = {
   selectedSq: null,
   legalTargets: [],
   pendingPromotion: null,
-  drag: null, // { from, pieceKey, x, y, moved }
+  drag: null,
 
   // Mode variant alternativa (exploració en viu amb Stockfish)
-  // null quan som a la línia principal de la partida
   branch: null,
   liveAnalysisSeq: 0
 };
@@ -88,9 +102,6 @@ function coordsToSquare(x, y, flipped) {
   return `${FILES[fIdx]}${RANKS[rIdx]}`;
 }
 
-/**
- * Retorna l'estat de la posició actual (ja sigui de la partida principal o de la variant activa).
- */
 function getActivePositionContext() {
   if (!state.review) return null;
 
@@ -125,6 +136,21 @@ function clearSelection() {
   $('promoModal').classList.add('hidden');
 }
 
+function findCheckedKingSquare(chess) {
+  if (!chess.inCheck()) return null;
+  const turn = chess.turn();
+  const board = chess.board();
+  for (let r = 0; r < 8; r++) {
+    for (let f = 0; f < 8; f++) {
+      const p = board[r][f];
+      if (p && p.type === 'k' && p.color === turn) {
+        return `${FILES[f]}${RANKS[r]}`;
+      }
+    }
+  }
+  return null;
+}
+
 function renderBoard() {
   const svg = $('boardSvg');
   const ctx = getActivePositionContext();
@@ -133,6 +159,7 @@ function renderBoard() {
   const chess = new Chess(ctx.fen);
   const board = chess.board();
   const move = ctx.move;
+  const checkedKingSq = findCheckedKingSquare(chess);
   const targetMap = new Map(state.legalTargets.map((m) => [m.to, m]));
 
   const parts = [];
@@ -143,6 +170,11 @@ function renderBoard() {
     <marker id="liveArrowHead" markerWidth="6" markerHeight="6" refX="4.5" refY="3" orient="auto">
       <path d="M0,0 L6,3 L0,6 Z" fill="#5c8bb0" fill-opacity="0.94" />
     </marker>
+    <radialGradient id="checkGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#ff2e1f" stop-opacity="0.95" />
+      <stop offset="65%" stop-color="#e01e12" stop-opacity="0.58" />
+      <stop offset="100%" stop-color="#c91006" stop-opacity="0" />
+    </radialGradient>
   </defs>`);
 
   // Caselles (tema clàssic Green/Cream de Chess.com)
@@ -163,12 +195,17 @@ function renderBoard() {
 
       parts.push(`<rect x="${col * 40}" y="${row * 40}" width="40" height="40" fill="${fill}" />`);
 
+      // Ressaltat vermell radial si aquest rei està en escac
+      if (checkedKingSq === sqName) {
+        parts.push(`<rect x="${col * 40}" y="${row * 40}" width="40" height="40" fill="url(#checkGlow)" pointer-events="none" />`);
+      }
+
       // Coordenades discretes a les vores
       if (col === 0) {
-        parts.push(`<text x="2.5" y="${row * 40 + 10}" font-size="8" font-weight="700" fill="${isLight ? '#769656' : '#eeeed2'}">${RANKS[rIdx]}</text>`);
+        parts.push(`<text x="2.5" y="${row * 40 + 10}" font-size="8" font-weight="700" fill="${isLight ? '#769656' : '#eeeed2'}" pointer-events="none">${RANKS[rIdx]}</text>`);
       }
       if (row === 7) {
-        parts.push(`<text x="${col * 40 + 37}" y="317" text-anchor="end" font-size="8" font-weight="700" fill="${isLight ? '#769656' : '#eeeed2'}">${FILES[fIdx]}</text>`);
+        parts.push(`<text x="${col * 40 + 37}" y="317" text-anchor="end" font-size="8" font-weight="700" fill="${isLight ? '#769656' : '#eeeed2'}" pointer-events="none">${FILES[fIdx]}</text>`);
       }
 
       // Indicadors de jugades legals per a la peça seleccionada
@@ -177,9 +214,9 @@ function renderBoard() {
         const cx = col * 40 + 20;
         const cy = row * 40 + 20;
         if (isCapture) {
-          parts.push(`<circle cx="${cx}" cy="${cy}" r="17" fill="none" stroke="rgba(0, 0, 0, 0.24)" stroke-width="3.8" />`);
+          parts.push(`<circle cx="${cx}" cy="${cy}" r="17" fill="none" stroke="rgba(0, 0, 0, 0.24)" stroke-width="3.8" pointer-events="none" />`);
         } else {
-          parts.push(`<circle cx="${cx}" cy="${cy}" r="6.2" fill="rgba(0, 0, 0, 0.22)" />`);
+          parts.push(`<circle cx="${cx}" cy="${cy}" r="6.2" fill="rgba(0, 0, 0, 0.22)" pointer-events="none" />`);
         }
       }
     }
@@ -191,7 +228,6 @@ function renderBoard() {
       const piece = board[r][f];
       if (!piece) continue;
       const sqName = `${FILES[f]}${RANKS[r]}`;
-      // Si l'usuari està arrossegant aquesta peça, la pintem a sobre al final
       if (state.drag?.moved && state.drag.from === sqName) continue;
       const { x, y } = squareToCoords(sqName, state.flipped);
       const inner = PIECE_SVG_INNER[`${piece.color}${piece.type}`];
@@ -202,7 +238,6 @@ function renderBoard() {
 
   // Fletxes de recomanació de Stockfish
   if (ctx.isBranch) {
-    // En mode variant: pintem la millor continuació/resposta de Stockfish des de la posició ACTUAL
     const nextBest = move.nextBestMoveUci;
     if (nextBest && nextBest.length >= 4) {
       const a = squareToCoords(nextBest.slice(0, 2), state.flipped);
@@ -246,6 +281,40 @@ function renderBoard() {
   svg.innerHTML = parts.join('');
 }
 
+function renderPlayerStrips() {
+  const ctx = getActivePositionContext();
+  if (!ctx || !state.review) return;
+
+  const { white, black } = state.review.summary;
+  const mat = getMaterialInfo(ctx.fen);
+
+  const whiteData = {
+    colorClass: 'white',
+    label: white.name + (white.elo ? ` (${white.elo})` : ''),
+    captured: mat.capturedByWhite.map((p) => CAPTURED_GLYPH[p] || '').join(''),
+    diff: mat.diffWhite > 0 ? `+${mat.diffWhite}` : ''
+  };
+  const blackData = {
+    colorClass: 'black',
+    label: black.name + (black.elo ? ` (${black.elo})` : ''),
+    captured: mat.capturedByBlack.map((p) => CAPTURED_GLYPH[p] || '').join(''),
+    diff: mat.diffWhite < 0 ? `+${Math.abs(mat.diffWhite)}` : ''
+  };
+
+  const top = state.flipped ? whiteData : blackData;
+  const bottom = state.flipped ? blackData : whiteData;
+
+  $('topColorDot').className = `strip-color ${top.colorClass}`;
+  $('topPlayerName').textContent = top.label;
+  $('topCaptured').textContent = top.captured;
+  $('topDiff').textContent = top.diff;
+
+  $('bottomColorDot').className = `strip-color ${bottom.colorClass}`;
+  $('bottomPlayerName').textContent = bottom.label;
+  $('bottomCaptured').textContent = bottom.captured;
+  $('bottomDiff').textContent = bottom.diff;
+}
+
 function renderEvalBar() {
   const ctx = getActivePositionContext();
   if (!ctx) return;
@@ -255,21 +324,34 @@ function renderEvalBar() {
     : cpToWinPct(ctx.cpWhite);
   const blackPct = 100 - whitePct;
 
-  $('evalBarBlack').style.height = `${blackPct.toFixed(1)}%`;
+  const barEl = $('evalBar');
+  barEl.classList.toggle('flipped', state.flipped);
+
+  // Normal: Negres a dalt, Blanques a baix -> evalBarTop = blackPct
+  // Girat: Blanques a dalt, Negres a baix -> evalBarTop = whitePct
+  const topHeight = state.flipped ? whitePct : blackPct;
+  $('evalBarTop').style.height = `${topHeight.toFixed(1)}%`;
+
   const label = ctx.evalObj ? formatEval(ctx.evalObj) : '...';
   const textEl = $('evalBarText');
   textEl.textContent = label;
-  if (whitePct >= 50) {
+
+  const whiteAhead = whitePct >= 50;
+  const placeAtBottom = state.flipped ? !whiteAhead : whiteAhead;
+  if (placeAtBottom) {
     textEl.style.top = 'auto';
     textEl.style.bottom = '4px';
-    textEl.style.color = '#302e2b';
-    textEl.style.textShadow = '0 0 3px rgba(255,255,255,0.75)';
   } else {
     textEl.style.bottom = 'auto';
     textEl.style.top = '4px';
-    textEl.style.color = '#f5ecdc';
-    textEl.style.textShadow = '0 0 3px rgba(0,0,0,0.8)';
   }
+
+  // Contrast net segons si el text cau sobre la zona blanca o grisa fosca
+  const isOverWhite = whiteAhead;
+  textEl.style.color = isOverWhite ? '#302e2b' : '#f5ecdc';
+  textEl.style.textShadow = isOverWhite
+    ? '0 0 3px rgba(255,255,255,0.75)'
+    : '0 0 3px rgba(0,0,0,0.85)';
 }
 
 function renderBranchBar() {
@@ -291,10 +373,7 @@ function renderBranchBar() {
   }).join('');
 
   container.querySelectorAll('.branch-move-chip').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const idx = Number(btn.dataset.bidx);
-      jumpToBranchIndex(idx);
-    });
+    btn.addEventListener('click', () => jumpToBranchIndex(Number(btn.dataset.bidx)));
   });
 }
 
@@ -398,7 +477,7 @@ function renderChart() {
   const curX = mapX(state.currentPly);
 
   const markers = state.review.moves
-    .filter((m) => ['mistake', 'miss', 'blunder', 'brilliant'].includes(m.classification))
+    .filter((m) => ['mistake', 'miss', 'blunder', 'brilliant', 'great'].includes(m.classification))
     .map((m) => {
       const color = CLASSIFICATION_META[m.classification].color;
       return `<circle cx="${mapX(m.ply).toFixed(1)}" cy="${mapY(m.cpWhite).toFixed(1)}" r="2.8" fill="${color}" stroke="#262421" stroke-width="0.6" />`;
@@ -420,6 +499,14 @@ function renderChart() {
   };
 }
 
+function jumpToNextOfClassification(typeKey) {
+  if (!state.review) return;
+  const matching = state.review.moves.filter((m) => m.classification === typeKey);
+  if (!matching.length) return;
+  const next = matching.find((m) => m.ply > state.currentPly) || matching[0];
+  goToPly(next.ply);
+}
+
 function renderSummary() {
   const { summary, openingName } = state.review;
   $('whiteName').textContent = summary.white.name + (summary.white.elo ? ` (${summary.white.elo})` : '');
@@ -429,21 +516,58 @@ function renderSummary() {
   $('gameResult').textContent = summary.result;
   $('openingLabel').textContent = openingName || '';
 
-  const keys = ['brilliant', 'great', 'best', 'excellent', 'good', 'inaccuracy', 'mistake', 'miss', 'blunder'];
-  $('countsGrid').innerHTML = keys.map((k) => {
+  // Requadres de Performance (Game Rating Elo + ACPL)
+  $('whitePerf').textContent = summary.white.performanceRating ?? '—';
+  $('blackPerf').textContent = summary.black.performanceRating ?? '—';
+  $('whiteAcpl').textContent = `ACPL ${summary.white.acpl ?? '—'}`;
+  $('blackAcpl').textContent = `ACPL ${summary.black.acpl ?? '—'}`;
+
+  // Fases de la partida (Obertura / Mig joc / Final)
+  const renderPhaseCell = (phaseObj, side) => {
+    if (!phaseObj || phaseObj.accuracy === null) {
+      return `<div class="phase-cell ${side}"><span class="phase-pct">—</span></div>`;
+    }
+    const g = phaseObj.grade;
+    const badge = `<span class="phase-badge" style="background:${g.color}" title="${g.label}">${g.short}</span>`;
+    const pct = `<span class="phase-pct">${phaseObj.accuracy.toFixed(0)}%</span>`;
+    return side === 'white'
+      ? `<div class="phase-cell white">${badge}${pct}</div>`
+      : `<div class="phase-cell black">${pct}${badge}</div>`;
+  };
+
+  $('phasesTable').innerHTML = PHASE_LABELS.map(([key, label]) => `
+    <div class="phase-row">
+      ${renderPhaseCell(summary.white.phases?.[key], 'white')}
+      <span class="phase-name">${label}</span>
+      ${renderPhaseCell(summary.black.phases?.[key], 'black')}
+    </div>
+  `).join('');
+
+  // Tots els 10 tipus de jugades en graella 2×5 clicable per saltar directament!
+  const keys = ['brilliant', 'great', 'best', 'excellent', 'good', 'book', 'inaccuracy', 'mistake', 'miss', 'blunder'];
+  const grid = $('countsGrid');
+  grid.innerHTML = keys.map((k) => {
     const meta = CLASSIFICATION_META[k];
     const wc = summary.white.counts[k] || 0;
     const bc = summary.black.counts[k] || 0;
+    const total = wc + bc;
     return `
-      <div class="count-chip">
+      <button class="count-chip" data-ctype="${k}" ${total === 0 ? 'disabled' : ''} title="${total ? `Saltar a la següent jugada: ${meta.label}` : `Cap jugada de tipus ${meta.label}`}">
         <span class="lbl" style="color:${meta.color}">${meta.short} ${meta.label}</span>
         <span>${wc} / ${bc}</span>
-      </div>
+      </button>
     `;
   }).join('');
+
+  grid.querySelectorAll('.count-chip:not(:disabled)').forEach((btn) => {
+    btn.addEventListener('click', () => jumpToNextOfClassification(btn.dataset.ctype));
+  });
 }
 
-function renderMovesTable() {
+/**
+ * Construeix el DOM de la taula de jugades UN SOL COP per partida (evita parpelleig i resets de scroll).
+ */
+function buildMovesTable() {
   const container = $('movesTable');
   const moves = state.review.moves;
   const rows = [];
@@ -454,9 +578,8 @@ function renderMovesTable() {
     const cellHtml = (m) => {
       if (!m) return `<div></div>`;
       const meta = CLASSIFICATION_META[m.classification];
-      const active = !state.branch && m.ply === state.currentPly ? 'active' : '';
       return `
-        <button class="move-cell ${active}" data-ply="${m.ply}">
+        <button class="move-cell" data-ply="${m.ply}">
           <span>${m.san}</span>
           <span class="move-tag" style="color:${meta.color}">${meta.short}</span>
         </button>
@@ -472,13 +595,25 @@ function renderMovesTable() {
   }
 
   container.innerHTML = rows.join('');
+  container.scrollTop = 0;
   container.querySelectorAll('.move-cell').forEach((btn) => {
     btn.addEventListener('click', () => goToPly(Number(btn.dataset.ply)));
   });
+}
+
+function updateMovesTableActive() {
+  const container = $('movesTable');
+  const prev = container.querySelector('.move-cell.active');
+  if (prev) prev.classList.remove('active');
+
+  if (state.branch || state.currentPly <= 0) return;
+  const activeBtn = container.querySelector(`.move-cell[data-ply="${state.currentPly}"]`);
+  if (!activeBtn) return;
+
+  activeBtn.classList.add('active');
 
   // Scroll intern NOMÉS dins la caixa .moves-table (sense moure mai la pàgina principal)
-  const activeBtn = container.querySelector('.move-cell.active');
-  if (activeBtn && container.scrollHeight > container.clientHeight) {
+  if (container.scrollHeight > container.clientHeight) {
     const top = activeBtn.offsetTop - container.offsetTop;
     const bottom = top + activeBtn.offsetHeight;
     if (top < container.scrollTop) {
@@ -507,11 +642,12 @@ function updateNavButtons() {
 
 function renderAllViews() {
   renderBranchBar();
+  renderPlayerStrips();
   renderBoard();
   renderEvalBar();
   renderMoveCard();
   renderChart();
-  renderMovesTable();
+  updateMovesTableActive();
   updateNavButtons();
 }
 
@@ -555,9 +691,6 @@ function jumpToBranchIndex(idx) {
   }
 }
 
-/**
- * Executa una jugada manual de l'usuari sobre la posició actual.
- */
 function playUserMove(from, to, promotion = undefined) {
   const ctx = getActivePositionContext();
   if (!ctx || state.analyzing) return;
@@ -570,7 +703,6 @@ function playUserMove(from, to, promotion = undefined) {
   clearSelection();
   const uci = `${move.from}${move.to}${move.promotion || ''}`;
 
-  // Si som a la línia principal i hem jugat exactament la jugada següent de la partida, avancem normalment
   if (!state.branch) {
     const nextMain = state.review.moves[state.currentPly];
     if (nextMain && nextMain.uci === uci) {
@@ -579,7 +711,6 @@ function playUserMove(from, to, promotion = undefined) {
     }
   }
 
-  // Si som en una variant i ja existia exactament aquesta jugada com a següent pas de la variant, avancem
   if (state.branch) {
     const nextBranch = state.branch.nodes[state.branch.cursor + 1];
     if (nextBranch && nextBranch.uci === uci) {
@@ -588,7 +719,6 @@ function playUserMove(from, to, promotion = undefined) {
     }
   }
 
-  // Creem o bifurquem la variant alternativa
   if (!state.branch) {
     const basePly = state.currentPly;
     const baseMove = basePly === 0 ? null : state.review.moves[basePly - 1];
@@ -603,7 +733,6 @@ function playUserMove(from, to, promotion = undefined) {
       cursor: -1
     };
   } else {
-    // Tallem la cua futura si estem bifurcant des del mig d'una variant
     state.branch.nodes = state.branch.nodes.slice(0, state.branch.cursor + 1);
   }
 
@@ -644,10 +773,6 @@ function playUserMove(from, to, promotion = undefined) {
   analyzeBranchNodeLive(state.branch.cursor);
 }
 
-/**
- * Analitza en temps real un node de la variant amb Stockfish 19 WASM (MultiPV=2)
- * i va actualitzant la barra d'avaluació, fletxa i classificació a cada profunditat.
- */
 async function analyzeBranchNodeLive(nodeIndex) {
   if (!state.branch || state.analyzing) return;
   const node = state.branch.nodes[nodeIndex];
@@ -703,6 +828,7 @@ async function analyzeBranchNodeLive(nodeIndex) {
 
     if (state.branch && state.branch.cursor === nodeIndex) {
       renderBranchBar();
+      renderPlayerStrips();
       renderBoard();
       renderEvalBar();
       renderMoveCard();
@@ -748,6 +874,11 @@ function showPromotionPicker(from, to, color) {
   `).join('');
   modal.classList.remove('hidden');
 
+  modal.onclick = () => {
+    clearSelection();
+    renderBoard();
+  };
+
   modal.querySelectorAll('.promo-btn').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -766,7 +897,6 @@ function tryExecuteMove(from, to) {
   const matching = chess.moves({ square: from, verbose: true }).filter((m) => m.to === to);
   if (!matching.length) return false;
 
-  // Si és coronació, ensenyem el selector ràpid
   if (matching.some((m) => m.promotion)) {
     showPromotionPicker(from, to, chess.turn());
     return true;
@@ -788,7 +918,6 @@ function setupBoardInteraction() {
     const sq = coordsToSquare(pt.x, pt.y, state.flipped);
     if (!sq) return;
 
-    // Si ja hi havia una peça seleccionada i cliquem un destí legal -> executem!
     if (state.selectedSq && state.legalTargets.some((m) => m.to === sq)) {
       tryExecuteMove(state.selectedSq, sq);
       return;
@@ -868,9 +997,23 @@ async function runAnalysis(pgn) {
     });
     state.review = review;
     state.currentPly = 0;
+
+    // Orientació automàtica del tauler si l'usuari desat jugava amb Negres
+    const myUser = ($('usernameInput').value || '').trim().toLowerCase();
+    if (myUser) {
+      const wName = (review.summary.white.name || '').toLowerCase();
+      const bName = (review.summary.black.name || '').toLowerCase();
+      if (bName === myUser && wName !== myUser) {
+        state.flipped = true;
+      } else if (wName === myUser) {
+        state.flipped = false;
+      }
+    }
+
     setProgress(false);
     $('reviewView').classList.remove('hidden');
     renderSummary();
+    buildMovesTable();
     goToPly(0);
   } catch (err) {
     setProgress(false);
@@ -938,6 +1081,24 @@ async function handleReadCurrentTab() {
   }
 }
 
+function formatGameOutcomeForUser(game, usernameLower) {
+  const isWhite = (game.white || '').toLowerCase() === usernameLower;
+  const res = isWhite ? game.whiteResult : game.blackResult;
+  if (res === 'win') return { cls: 'win', text: 'G', title: 'Victòria' };
+  if (['agreed', 'repetition', 'stalemate', 'insufficient', '50move', 'timevsinsufficient'].includes(res)) {
+    return { cls: 'draw', text: '=', title: 'Taules' };
+  }
+  return { cls: 'loss', text: 'P', title: 'Derrota' };
+}
+
+function formatShortDate(unixSec) {
+  if (!unixSec) return '';
+  const d = new Date(unixSec * 1000);
+  const dd = String(d.getDate()).padStart(2, '0');
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  return `${dd}/${mm}`;
+}
+
 async function handleLoadGames() {
   const username = $('usernameInput').value.trim();
   const listEl = $('gamesList');
@@ -958,14 +1119,22 @@ async function handleLoadGames() {
       showAlert('No s\'han trobat partides acabades recents.', 'info');
       return;
     }
-    listEl.innerHTML = games.map((g, i) => `
-      <button class="game-item" data-idx="${i}">
-        <div>
-          <strong>${g.white}</strong> (${g.whiteRating || '?'}) vs <strong>${g.black}</strong> (${g.blackRating || '?'})
-        </div>
-        <span class="game-item-meta">${g.timeClass}</span>
-      </button>
-    `).join('');
+    const lowerUser = username.toLowerCase();
+    listEl.innerHTML = games.map((g, i) => {
+      const outcome = formatGameOutcomeForUser(g, lowerUser);
+      const dateStr = formatShortDate(g.endTime);
+      return `
+        <button class="game-item" data-idx="${i}">
+          <div>
+            <strong>${g.white}</strong> (${g.whiteRating || '?'}) vs <strong>${g.black}</strong> (${g.blackRating || '?'})
+          </div>
+          <div class="game-item-right">
+            <span class="game-item-meta">${g.timeClass}${dateStr ? ` · ${dateStr}` : ''}</span>
+            <span class="res-badge ${outcome.cls}" title="${outcome.title}">${outcome.text}</span>
+          </div>
+        </button>
+      `;
+    }).join('');
 
     listEl.querySelectorAll('.game-item').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -1071,7 +1240,6 @@ async function init() {
       const u = ctx.move.nextBestMoveUci;
       playUserMove(u.slice(0, 2), u.slice(2, 4), u[4]);
     } else if (action === 'try-best-alt' && !ctx.isBranch && ctx.move.bestMoveUci) {
-      // Tornem a la posició anterior (basePly = currentPly - 1) i juguem la millor jugada de Stockfish
       const bestUci = ctx.move.bestMoveUci;
       const prevPly = state.currentPly - 1;
       goToPly(prevPly);
@@ -1081,7 +1249,9 @@ async function init() {
 
   $('btnFlip').addEventListener('click', () => {
     state.flipped = !state.flipped;
+    renderPlayerStrips();
     renderBoard();
+    renderEvalBar();
   });
 
   $('btnLichess').addEventListener('click', async () => {
@@ -1098,11 +1268,21 @@ async function init() {
   document.addEventListener('keydown', (e) => {
     if (!state.review) return;
     if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) return;
+    if (e.key === 'Escape') {
+      if (state.pendingPromotion) {
+        e.preventDefault();
+        clearSelection();
+        renderBoard();
+      } else if (state.branch) {
+        e.preventDefault();
+        exitBranch();
+      }
+      return;
+    }
     if (e.key === 'ArrowLeft') { e.preventDefault(); stepPrev(); }
     else if (e.key === 'ArrowRight') { e.preventDefault(); stepNext(); }
     else if (e.key === 'Home') { e.preventDefault(); stepFirst(); }
     else if (e.key === 'End') { e.preventDefault(); stepLast(); }
-    else if (e.key === 'Escape' && state.branch) { e.preventDefault(); exitBranch(); }
   });
 
   setupBoardInteraction();

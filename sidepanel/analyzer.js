@@ -496,7 +496,8 @@ export function parsePgnToPositions(pgnText) {
     throw new Error('No s\'ha trobat cap jugada vàlida al PGN.');
   }
 
-  const replay = new Chess();
+  const initialFen = headers?.FEN || undefined;
+  const replay = initialFen ? new Chess(initialFen) : new Chess();
   const positions = [{
     ply: 0,
     fen: replay.fen(),
@@ -602,6 +603,12 @@ export class StockfishEngine {
       this.worker.postMessage('stop');
       this.worker.postMessage('isready');
     });
+  }
+
+  async newGame() {
+    await this.syncReady();
+    this.worker?.postMessage('ucinewgame');
+    await this.syncReady();
   }
 
   /**
@@ -914,11 +921,142 @@ export function evaluateSingleMove({
 }
 
 /**
+ * Calcula les peces capturades i l'avantatge de material a partir d'un FEN.
+ * Retorna { capturedByWhite: ['q','r',...], capturedByBlack: [...], diffWhite: number }
+ */
+export function getMaterialInfo(fen) {
+  const startCounts = { q: 1, r: 2, b: 2, n: 2, p: 8 };
+  const current = {
+    w: { q: 0, r: 0, b: 0, n: 0, p: 0 },
+    b: { q: 0, r: 0, b: 0, n: 0, p: 0 }
+  };
+  const values = { q: 9, r: 5, b: 3, n: 3, p: 1 };
+  const order = ['q', 'r', 'b', 'n', 'p'];
+
+  try {
+    const chess = new Chess(fen);
+    for (const row of chess.board()) {
+      for (const sq of row) {
+        if (sq && sq.type !== 'k') {
+          current[sq.color][sq.type] = (current[sq.color][sq.type] || 0) + 1;
+        }
+      }
+    }
+  } catch {
+    return { capturedByWhite: [], capturedByBlack: [], diffWhite: 0 };
+  }
+
+  const capturedByWhite = [];
+  const capturedByBlack = [];
+  let whiteMat = 0;
+  let blackMat = 0;
+
+  for (const t of order) {
+    whiteMat += current.w[t] * values[t];
+    blackMat += current.b[t] * values[t];
+    const lostBlack = Math.max(0, startCounts[t] - current.b[t]);
+    const lostWhite = Math.max(0, startCounts[t] - current.w[t]);
+    for (let i = 0; i < lostBlack; i++) capturedByWhite.push(t);
+    for (let i = 0; i < lostWhite; i++) capturedByBlack.push(t);
+  }
+
+  return {
+    capturedByWhite,
+    capturedByBlack,
+    diffWhite: whiteMat - blackMat
+  };
+}
+
+/**
+ * Classifica la fase de la partida per a una posició (opening | middlegame | endgame).
+ */
+function detectGamePhase(fen, ply) {
+  if (ply <= 14) return 'opening';
+  try {
+    const chess = new Chess(fen);
+    let nonPawnMat = 0;
+    let queens = 0;
+    const vals = { n: 3, b: 3, r: 5, q: 9 };
+    for (const row of chess.board()) {
+      for (const sq of row) {
+        if (!sq || sq.type === 'k' || sq.type === 'p') continue;
+        nonPawnMat += vals[sq.type] || 0;
+        if (sq.type === 'q') queens++;
+      }
+    }
+    if (nonPawnMat <= 24 || (queens === 0 && nonPawnMat <= 28)) {
+      return 'endgame';
+    }
+    return 'middlegame';
+  } catch {
+    return 'middlegame';
+  }
+}
+
+export function gradePhaseAccuracy(acc) {
+  if (acc === null || acc === undefined) return { label: '—', short: '—', color: '#989795' };
+  if (acc >= 88) return { label: 'Excel·lent', short: '★', color: '#96bc4b' };
+  if (acc >= 78) return { label: 'Molt bona', short: '✓', color: '#96bc4b' };
+  if (acc >= 66) return { label: 'Bona', short: '·', color: '#95af8a' };
+  if (acc >= 52) return { label: 'Irregular', short: '?!', color: '#f7c631' };
+  if (acc >= 38) return { label: 'Fluixa', short: '?', color: '#ffa459' };
+  return { label: 'Crítica', short: '??', color: '#fa412d' };
+}
+
+/**
+ * Estima la Performance / Game Rating (Elo de la partida, arrodonit a múltiples de 50)
+ * combinant precisió, ACPL, nombre de jugades i (si existeix al PGN) el nivell Elo del matx.
+ */
+export function estimateGameRating({ accuracy, acpl, moveCount, ownElo, oppElo, score }) {
+  // 1. Estimació intrínseca basada en precisió (corba calibrada 300..2700)
+  // 40% -> ~400, 60% -> ~800, 75% -> ~1250, 85% -> ~1680, 92% -> ~2100, 97% -> ~2500
+  const accClamped = Math.max(15, Math.min(99.5, accuracy || 0));
+  const accElo = 180 + Math.pow(accClamped / 100, 2.35) * 2480;
+
+  // 2. Estimació basada en ACPL (Average Centipawn Loss)
+  // 10 ACPL -> ~2400, 25 -> ~1850, 50 -> ~1400, 90 -> ~1000, 160 -> ~620
+  const safeAcpl = Math.max(5, Math.min(350, acpl ?? 60));
+  const acplElo = Math.max(200, Math.min(2800, 3150 - 445 * Math.log(safeAcpl)));
+
+  let intrinsic = accElo * 0.62 + acplElo * 0.38;
+
+  // 3. Si la partida és molt curta (<8 jugades), moderem valors extrems cap a la mitjana
+  if (moveCount < 8) {
+    const w = Math.max(0.25, moveCount / 8);
+    const baseline = Number(ownElo) || Number(oppElo) || 1200;
+    intrinsic = intrinsic * w + baseline * (1 - w);
+  }
+
+  // 4. Ancoratge suau a l'Elo del matx + resultat (estil Chess.com Game Rating)
+  const wElo = parseInt(ownElo, 10);
+  const oElo = parseInt(oppElo, 10);
+  let finalElo = intrinsic;
+  if (Number.isFinite(wElo) && Number.isFinite(oElo) && wElo > 100 && oElo > 100) {
+    const avgMatchElo = (wElo + oElo) / 2;
+    const resultAdj = score === 1 ? 220 : (score === 0 ? -180 : 20);
+    const accAdj = (accClamped - 75) * 18;
+    const matchAnchored = avgMatchElo + resultAdj + accAdj;
+    finalElo = intrinsic * 0.55 + matchAnchored * 0.45;
+  } else if (score === 1) {
+    finalElo += 60;
+  } else if (score === 0) {
+    finalElo -= 60;
+  }
+
+  // Clamp i arrodoniment a múltiples de 50 (com Chess.com: 1450, 1800, ...)
+  const clamped = Math.max(100, Math.min(3200, finalElo));
+  return Math.round(clamped / 50) * 50;
+}
+
+/**
  * Executa l'anàlisi completa d'una partida.
  * Analitza totes les N+1 posicions una sola vegada.
  */
 export async function analyzeGame(engine, pgnText, depth = 12, onProgress = null) {
   engine.aborted = false;
+  if (typeof engine.newGame === 'function') {
+    await engine.newGame();
+  }
   const { headers, positions } = parsePgnToPositions(pgnText);
   const totalPos = positions.length;
 
@@ -978,7 +1116,13 @@ export async function analyzeGame(engine, pgnText, depth = 12, onProgress = null
     b: { brilliant: 0, great: 0, book: 0, best: 0, excellent: 0, good: 0, inaccuracy: 0, mistake: 0, miss: 0, blunder: 0 }
   };
   const accuracies = { w: [], b: [] };
+  const cpLosses = { w: [], b: [] };
+  const phaseAcc = {
+    w: { opening: [], middlegame: [], endgame: [] },
+    b: { opening: [], middlegame: [], endgame: [] }
+  };
   let prevClassification = null;
+  let reachedEndgame = false;
 
   for (let i = 1; i < totalPos; i++) {
     const prevPos = positions[i - 1];
@@ -1009,14 +1153,27 @@ export async function analyzeGame(engine, pgnText, depth = 12, onProgress = null
       openingName: lastOpeningName
     });
 
+    // Fase de la partida (un cop entrem al final, ja no tornem enrere)
+    let phase = reachedEndgame ? 'endgame' : detectGamePhase(prevPos.fen, i);
+    if (phase === 'endgame') reachedEndgame = true;
+
+    // Pèrdua en centipeons (acotada a 400cp per jugada per a un ACPL net)
+    const prevCpW = toEffectiveCpWhite(prevEvalEntry);
+    const currCpW = toEffectiveCpWhite(currEvalEntry);
+    const cpLossRaw = currPos.color === 'w' ? (prevCpW - currCpW) : (currCpW - prevCpW);
+    const cpLoss = Math.max(0, Math.min(400, cpLossRaw));
+
     prevClassification = res.classification;
     accuracies[currPos.color].push(res.accuracy);
+    cpLosses[currPos.color].push(cpLoss);
+    phaseAcc[currPos.color][phase].push(res.accuracy);
     counts[currPos.color][res.classification] += 1;
 
     moves.push({
       ply: i,
       moveNumber: currPos.moveNumber,
       color: currPos.color,
+      phase,
       san: currPos.san,
       uci: currPos.uci,
       from: currPos.from,
@@ -1028,7 +1185,7 @@ export async function analyzeGame(engine, pgnText, depth = 12, onProgress = null
       eval: res.displayEval,
       evalEntry: currEvalEntry,
       prevEvalEntry,
-      cpWhite: toEffectiveCpWhite(currEvalEntry),
+      cpWhite: currCpW,
       winLoss: res.winLoss,
       accuracy: res.accuracy,
       classification: res.classification,
@@ -1045,6 +1202,29 @@ export async function analyzeGame(engine, pgnText, depth = 12, onProgress = null
   }
 
   const avg = (arr) => arr.length ? Number((arr.reduce((a, b) => a + b, 0) / arr.length).toFixed(1)) : 0;
+  const avgOrNull = (arr) => arr.length ? Number((arr.reduce((a, b) => a + b, 0) / arr.length).toFixed(1)) : null;
+
+  const resultStr = headers.Result || '*';
+  const whiteScore = resultStr === '1-0' ? 1 : (resultStr === '0-1' ? 0 : (resultStr === '1/2-1/2' ? 0.5 : null));
+  const blackScore = resultStr === '0-1' ? 1 : (resultStr === '1-0' ? 0 : (resultStr === '1/2-1/2' ? 0.5 : null));
+
+  const whiteAcc = avg(accuracies.w);
+  const blackAcc = avg(accuracies.b);
+  const whiteAcpl = Math.round(avg(cpLosses.w));
+  const blackAcpl = Math.round(avg(cpLosses.b));
+
+  const buildPhases = (colorKey) => {
+    const out = {};
+    for (const p of ['opening', 'middlegame', 'endgame']) {
+      const val = avgOrNull(phaseAcc[colorKey][p]);
+      out[p] = {
+        accuracy: val,
+        moves: phaseAcc[colorKey][p].length,
+        grade: gradePhaseAccuracy(val)
+      };
+    }
+    return out;
+  };
 
   return {
     headers,
@@ -1058,16 +1238,36 @@ export async function analyzeGame(engine, pgnText, depth = 12, onProgress = null
       white: {
         name: headers.White || 'Blanques',
         elo: headers.WhiteElo || '',
-        accuracy: avg(accuracies.w),
+        accuracy: whiteAcc,
+        acpl: whiteAcpl,
+        performanceRating: estimateGameRating({
+          accuracy: whiteAcc,
+          acpl: whiteAcpl,
+          moveCount: accuracies.w.length,
+          ownElo: headers.WhiteElo,
+          oppElo: headers.BlackElo,
+          score: whiteScore
+        }),
+        phases: buildPhases('w'),
         counts: counts.w
       },
       black: {
         name: headers.Black || 'Negres',
         elo: headers.BlackElo || '',
-        accuracy: avg(accuracies.b),
+        accuracy: blackAcc,
+        acpl: blackAcpl,
+        performanceRating: estimateGameRating({
+          accuracy: blackAcc,
+          acpl: blackAcpl,
+          moveCount: accuracies.b.length,
+          ownElo: headers.BlackElo,
+          oppElo: headers.WhiteElo,
+          score: blackScore
+        }),
+        phases: buildPhases('b'),
         counts: counts.b
       },
-      result: headers.Result || '*'
+      result: resultStr
     },
     depth
   };

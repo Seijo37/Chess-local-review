@@ -286,11 +286,44 @@ textarea {
   color: var(--text);
 }
 
+.game-item-right {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.res-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 800;
+}
+
+.res-badge.win {
+  background: rgba(129, 182, 76, 0.25);
+  color: #96bc4b;
+}
+
+.res-badge.loss {
+  background: rgba(250, 65, 45, 0.22);
+  color: #fa7364;
+}
+
+.res-badge.draw {
+  background: rgba(152, 151, 149, 0.22);
+  color: #cfcecc;
+}
+
 .game-item-meta {
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 700;
   text-transform: uppercase;
-  color: var(--accent);
+  color: var(--text-muted);
   white-space: nowrap;
 }
 
@@ -421,10 +454,139 @@ textarea {
   line-height: 1.2;
 }
 
+/* Requadres de Performance (Game Rating + Fases estil Chess.com) */
+.performance-section {
+  margin-top: 9px;
+  padding-top: 9px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.perf-row {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 8px;
+}
+
+.perf-box {
+  border-radius: 6px;
+  padding: 6px 8px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+}
+
+.perf-box.white {
+  background: #f0eee9;
+  color: #262421;
+  box-shadow: inset 0 -2px 0 rgba(0, 0, 0, 0.14);
+}
+
+.perf-box.black {
+  background: #1b1a18;
+  color: #ffffff;
+  border: 1px solid #44403b;
+  box-shadow: inset 0 -2px 0 rgba(0, 0, 0, 0.35);
+}
+
+.perf-elo {
+  font-size: 19px;
+  font-weight: 900;
+  line-height: 1.1;
+  letter-spacing: -0.3px;
+}
+
+.perf-sub {
+  font-size: 9.5px;
+  font-weight: 700;
+  opacity: 0.72;
+}
+
+.perf-center-label {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  color: var(--text-soft);
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.perf-center-label small {
+  font-size: 9.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.phases-table {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.phase-row {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 6px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 4px 8px;
+  font-size: 11px;
+}
+
+.phase-cell {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 700;
+}
+
+.phase-cell.white {
+  justify-content: flex-start;
+}
+
+.phase-cell.black {
+  justify-content: flex-end;
+}
+
+.phase-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 900;
+  color: #1c1a17;
+  padding: 0 3px;
+}
+
+.phase-pct {
+  color: var(--text-muted);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.phase-name {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--text-muted);
+  text-align: center;
+  min-width: 58px;
+}
+
 .counts-grid {
   margin-top: 8px;
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(2, 1fr);
   gap: 4px;
 }
 
@@ -432,12 +594,25 @@ textarea {
   background: var(--bg-card);
   border: 1px solid var(--border);
   border-radius: 5px;
-  padding: 4px 6px;
+  padding: 4px 7px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 10.5px;
+  font-size: 11px;
   color: var(--text-soft);
+  cursor: pointer;
+  font-family: inherit;
+  transition: border-color 0.12s, background 0.12s;
+}
+
+.count-chip:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: var(--accent);
+}
+
+.count-chip:disabled {
+  opacity: 0.55;
+  cursor: default;
 }
 
 .count-chip .lbl {
@@ -449,6 +624,66 @@ textarea {
   display: flex;
   gap: 6px;
   justify-content: space-between;
+}
+
+.board-block {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.player-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 4px 3px 31px;
+  min-height: 22px;
+  font-size: 11.5px;
+}
+
+.strip-color {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  flex-shrink: 0;
+  border: 1px solid #595550;
+}
+
+.strip-color.white {
+  background: #eeeed2;
+}
+
+.strip-color.black {
+  background: #1b1a18;
+}
+
+.strip-name {
+  font-weight: 700;
+  color: var(--text-soft);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 135px;
+}
+
+.strip-captured {
+  display: inline-flex;
+  align-items: center;
+  gap: 0px;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 13px;
+  line-height: 1;
+  color: #cfcecc;
+  letter-spacing: -1px;
+}
+
+.strip-diff {
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--text-muted);
+  white-space: nowrap;
 }
 
 .board-section {
@@ -473,7 +708,11 @@ textarea {
   border: 1px solid var(--border);
 }
 
-.eval-bar-black {
+.eval-bar.flipped {
+  background: #403d39;
+}
+
+.eval-bar-top {
   position: absolute;
   top: 0;
   left: 0;
@@ -481,6 +720,10 @@ textarea {
   height: 50%;
   background: #403d39;
   transition: height 0.28s ease;
+}
+
+.eval-bar.flipped .eval-bar-top {
+  background: #ffffff;
 }
 
 .eval-bar-text {

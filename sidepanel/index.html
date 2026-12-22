@@ -87,7 +87,26 @@
             <div class="acc-label">Precisió</div>
           </div>
         </div>
-        <div class="counts-grid" id="countsGrid"></div>
+
+        <div class="performance-section">
+          <div class="perf-row">
+            <div class="perf-box white">
+              <span class="perf-elo" id="whitePerf">—</span>
+              <span class="perf-sub" id="whiteAcpl">ACPL —</span>
+            </div>
+            <div class="perf-center-label">
+              <span>Performance</span>
+              <small>Elo estimat</small>
+            </div>
+            <div class="perf-box black">
+              <span class="perf-elo" id="blackPerf">—</span>
+              <span class="perf-sub" id="blackAcpl">ACPL —</span>
+            </div>
+          </div>
+          <div class="phases-table" id="phasesTable"></div>
+        </div>
+
+        <div class="counts-grid" id="countsGrid" title="Clica un tipus per saltar a les jugades"></div>
         <div class="summary-actions">
           <button id="btnFlip" class="btn ghost small">⇄ Girar tauler</button>
           <button id="btnLichess" class="btn ghost small">↗ Copiar per a Lichess</button>
@@ -105,16 +124,32 @@
         <div id="branchMoves" class="branch-moves"></div>
       </section>
 
-      <section class="board-section">
-        <div class="eval-bar-wrap" title="Avaluació de Stockfish">
-          <div class="eval-bar">
-            <div id="evalBarBlack" class="eval-bar-black"></div>
-            <div id="evalBarText" class="eval-bar-text">0.0</div>
+      <section class="board-block">
+        <div class="player-strip" id="topPlayerStrip">
+          <span class="strip-color" id="topColorDot"></span>
+          <span class="strip-name" id="topPlayerName">Negres</span>
+          <span class="strip-captured" id="topCaptured"></span>
+          <span class="strip-diff" id="topDiff"></span>
+        </div>
+
+        <div class="board-section">
+          <div class="eval-bar-wrap" title="Avaluació de Stockfish">
+            <div class="eval-bar" id="evalBar">
+              <div id="evalBarTop" class="eval-bar-top"></div>
+              <div id="evalBarText" class="eval-bar-text">0.0</div>
+            </div>
+          </div>
+          <div class="board-wrap" id="boardWrap">
+            <svg id="boardSvg" viewBox="0 0 320 320" role="img" aria-label="Tauler d'escacs interactiu"></svg>
+            <div id="promoModal" class="promo-modal hidden" role="dialog" aria-label="Triar coronació"></div>
           </div>
         </div>
-        <div class="board-wrap" id="boardWrap">
-          <svg id="boardSvg" viewBox="0 0 320 320" role="img" aria-label="Tauler d'escacs interactiu"></svg>
-          <div id="promoModal" class="promo-modal hidden" role="dialog" aria-label="Triar coronació"></div>
+
+        <div class="player-strip" id="bottomPlayerStrip">
+          <span class="strip-color" id="bottomColorDot"></span>
+          <span class="strip-name" id="bottomPlayerName">Blanques</span>
+          <span class="strip-captured" id="bottomCaptured"></span>
+          <span class="strip-diff" id="bottomDiff"></span>
         </div>
       </section>
 

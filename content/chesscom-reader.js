@@ -23,23 +23,33 @@
     const path = location.pathname;
     if (path.startsWith('/analysis')) return true;
 
-    // Indicadors positius de partida acabada al DOM de Chess.com
+    // 1. Primer, seguretat absoluta de Fair Play: si el botó de rendir-se/taules és visible i actiu -> EN CURS!
+    const liveButtons = document.querySelectorAll(
+      '[aria-label*="Resign" i], [aria-label*="Abandonar" i], [aria-label*="Rendirse" i], [data-cy="resign-button"], .resign-button-component'
+    );
+    for (const btn of liveButtons) {
+      if (btn.offsetParent !== null && !btn.disabled) return false;
+    }
+
+    // 2. Indicadors positius de partida acabada al DOM de Chess.com (fins i tot amb el modal tancat)
     const gameOverSelectors = [
       '.game-over-modal-content',
       '.game-over-header-component',
-      '.board-modal-container-container',
-      '[data-cy="game-over-modal"]',
+      '.game-over-buttons-component',
+      '.game-review-buttons-component',
       '.game-review-buttons-review',
+      '[data-cy="game-over-modal"]',
       'a[href*="/analysis/game/"]',
       '.live-game-over-message',
-      '.result-message'
+      '.result-message',
+      '[data-cy="new-game-index-play"]'
     ];
     for (const sel of gameOverSelectors) {
       if (document.querySelector(sel)) return true;
     }
 
-    // Buscar text explícit de resultat a la llista de jugades
-    const moveList = document.querySelector('wc-simple-move-list, .move-list, [data-cy="move-list"]');
+    // 3. Buscar text explícit de resultat a la llista de jugades o a la capçalera
+    const moveList = document.querySelector('wc-simple-move-list, .move-list, .move-list-wrapper-component, [data-cy="move-list"]');
     if (moveList) {
       const text = (moveList.textContent || '').trim();
       if (/(?:^|\s)(1-0|0-1|1\/2-1\/2)(?:\s|$)/.test(text)) {
@@ -47,17 +57,7 @@
       }
     }
 
-    // Si hi ha botó de rendir-se o taules actiu i visible, està EN CURS
-    const liveButtons = document.querySelectorAll(
-      '[aria-label*="Resign" i], [aria-label*="Abandonar" i], [aria-label*="Rendirse" i], [data-cy="resign-button"]'
-    );
-    for (const btn of liveButtons) {
-      if (btn.offsetParent !== null) return false;
-    }
-
-    // Per seguretat de Fair Play, davant el dubte en /game/live considerem que no s'ha verificat el final
-    if (/\/live\//.test(path)) return false;
-
+    // Per seguretat de Fair Play, davant el dubte considerem que no s'ha verificat el final
     return false;
   }
 
