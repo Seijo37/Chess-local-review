@@ -106,6 +106,16 @@ export const CLASSIFICATION_META = {
 };
 
 const PIECE_VALUE = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 100 };
+const PIECE_ARTICLE_CA = { p: 'el Peó', n: 'el Cavall', b: "l'Alfil", r: 'la Torre', q: 'la Dama', k: 'el Rei' };
+const PIECE_OF_CA = { p: 'del Peó', n: 'del Cavall', b: "de l'Alfil", r: 'de la Torre', q: 'de la Dama', k: 'del Rei' };
+const FILES_LIST = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
+const NAG_BY_CLASS = {
+  brilliant: '$3',
+  great: '$1',
+  inaccuracy: '$6',
+  mistake: '$2',
+  blunder: '$4'
+};
 
 /**
  * Static Exchange Evaluation (SEE) legal sobre una casella `targetSq` des del punt de vista
@@ -298,12 +308,94 @@ export function evalEntryToWinWhite(entry) {
 }
 
 /**
+ * Converteix una entrada d'avaluació a alçada visual de la barra estil Chess.com (0..100).
+ * Sigmoide expressiva acotada a [4, 96] per a centipeons, i 100/0 només per a mats.
+ */
+export function evalEntryToBarPctWhite(entry) {
+  if (!entry) return 50;
+  if (entry.isMateTerminal) return entry.winner === 'w' ? 100 : 0;
+  if (entry.isDrawTerminal) return 50;
+  const ev = entry?.eval || entry;
+  if (ev?.type === 'mate') {
+    if (ev.value > 0) return 100;
+    if (ev.value < 0) return 0;
+    if (ev.winner === 'w') return 100;
+    if (ev.winner === 'b') return 0;
+    return 50;
+  }
+  const cp = ev?.value || 0;
+  const clampedCp = Math.max(-2500, Math.min(2500, cp));
+  const pct = 50 + 50 * (2 / (1 + Math.exp(-0.0046 * clampedCp)) - 1);
+  return Math.max(4, Math.min(96, pct));
+}
+
+/**
+ * Etiqueta compacta i absoluta per a la barra d'avaluació (ex. '1.4', '12', 'M3', '1-0', '½').
+ */
+export function formatEvalBarLabel(entry) {
+  if (!entry) return '0.0';
+  if (entry.isMateTerminal) return entry.winner === 'w' ? '1-0' : '0-1';
+  if (entry.isDrawTerminal) return '½';
+  const ev = entry?.eval || entry;
+  if (ev?.type === 'mate') {
+    if (ev.value === 0 && ev.winner) return ev.winner === 'w' ? '1-0' : '0-1';
+    return 'M' + Math.abs(ev.value);
+  }
+  const cp = ev?.value || 0;
+  const pawns = Math.abs(cp / 100);
+  if (pawns < 0.05) return '0.0';
+  if (pawns < 10) return pawns.toFixed(1);
+  const rounded = Math.round(pawns);
+  if (rounded < 100) return String(rounded);
+  return '99+';
+}
+
+/**
+ * Text descriptiu en català per al tooltip de la barra d'avaluació.
+ */
+export function formatEvalTooltip(entry) {
+  if (!entry) return 'Igualtat (0.0) · 50%';
+  if (entry.isMateTerminal) {
+    return entry.winner === 'w' ? 'Escac i mat (1-0)' : 'Escac i mat (0-1)';
+  }
+  if (entry.isDrawTerminal) {
+    return 'Taules (½-½)';
+  }
+  const ev = entry?.eval || entry;
+  if (ev?.type === 'mate') {
+    if (ev.value === 0 && ev.winner) {
+      return ev.winner === 'w' ? 'Escac i mat (1-0)' : 'Escac i mat (0-1)';
+    }
+    const n = Math.abs(ev.value);
+    if (ev.value > 0) return `Mat en ${n} per a Blanques`;
+    if (ev.value < 0) return `Mat en ${n} per a Negres`;
+    return 'Escac i mat';
+  }
+  const cp = ev?.value || 0;
+  const pawns = cp / 100;
+  if (Math.abs(pawns) < 0.05) {
+    return 'Igualtat (0.0) · 50%';
+  }
+  if (pawns > 0) {
+    const winWhite = Math.round(cpToWinPct(cp));
+    return `Blanques +${pawns.toFixed(1)} · ${winWhite}% prob. victòria`;
+  }
+  const winBlack = Math.round(100 - cpToWinPct(cp));
+  return `Negres ${pawns.toFixed(1)} · ${winBlack}% prob. victòria`;
+}
+
+/**
  * Format llegible d'una avaluació (perspectiva Blanques): "+1.4", "-0.3", "#3", "-#2"
  */
 export function formatEval(ev) {
   if (!ev) return '0.0';
   if (ev.label) return ev.label;
   if (ev.type === 'mate') {
+    if (ev.value === 0) {
+      if (ev.winner === 'w') return '#0';
+      if (ev.winner === 'b') return '-#0';
+      return 'MAT';
+    }
     return ev.value > 0 ? `#${ev.value}` : `-#${Math.abs(ev.value)}`;
   }
   const pawns = ev.value / 100;
@@ -462,6 +554,193 @@ export function uciLineToSan(fen, uciMoves, maxMoves = 5) {
   }
 }
 
+function parseClockToSec(clkStr) {
+  if (!clkStr) return null;
+  const parts = clkStr.trim().split(':').map(Number);
+  if (parts.some((n) => !Number.isFinite(n))) return null;
+  if (parts.length === 3) {
+    return Number((parts[0] * 3600 + parts[1] * 60 + parts[2]).toFixed(1));
+  }
+  if (parts.length === 2) {
+    return Number((parts[0] * 60 + parts[1]).toFixed(1));
+  }
+  if (parts.length === 1) {
+    return Number(parts[0].toFixed(1));
+  }
+  return null;
+}
+
+function parseTimeControl(tcHeader) {
+  if (!tcHeader || typeof tcHeader !== 'string') {
+    return { baseSec: null, incSec: 0 };
+  }
+  const clean = tcHeader.trim();
+  if (!clean || clean === '-' || clean === '?' || clean.includes('/')) {
+    return { baseSec: null, incSec: 0 };
+  }
+  const match = clean.match(/^(\d+(?:\.\d+)?)(?:\+(\d+(?:\.\d+)?))?$/);
+  if (!match) {
+    return { baseSec: null, incSec: 0 };
+  }
+  return {
+    baseSec: Number(match[1]),
+    incSec: match[2] ? Number(match[2]) : 0
+  };
+}
+
+/**
+ * Formata segons de rellotge en format curt llegible (ex. '2:41', '0:08.4', '1:01:05').
+ */
+export function formatClockSec(sec) {
+  if (sec === null || sec === undefined || !Number.isFinite(sec)) return '';
+  const clamped = Math.max(0, sec);
+  const showTenths = clamped < 10 && Math.abs(clamped - Math.round(clamped)) >= 0.05;
+  if (showTenths) {
+    const whole = Math.floor(clamped);
+    const tenths = Math.round((clamped - whole) * 10);
+    if (tenths === 10) {
+      return `0:${String(whole + 1).padStart(2, '0')}`;
+    }
+    return `0:${String(whole).padStart(2, '0')}.${tenths}`;
+  }
+  const total = Math.round(clamped);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) {
+    return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  }
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+function formatPgnClockTag(sec) {
+  if (sec === null || sec === undefined || !Number.isFinite(sec)) return null;
+  const clamped = Math.max(0, sec);
+  const showTenths = clamped < 10 && Math.abs(clamped - Math.round(clamped)) >= 0.05;
+  const wholeTotal = showTenths ? Math.floor(clamped) : Math.round(clamped);
+  const h = Math.floor(wholeTotal / 3600);
+  const m = Math.floor((wholeTotal % 3600) / 60);
+  const s = wholeTotal % 60;
+  const base = `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  if (showTenths) {
+    const tenths = Math.round((clamped - wholeTotal) * 10);
+    if (tenths < 10) return `${base}.${tenths}`;
+    const bump = wholeTotal + 1;
+    return `${Math.floor(bump / 3600)}:${String(Math.floor((bump % 3600) / 60)).padStart(2, '0')}:${String(bump % 60).padStart(2, '0')}`;
+  }
+  return base;
+}
+
+function formatPgnEvalTag(entry) {
+  if (!entry) return '0.0';
+  if (entry.isMateTerminal) {
+    return entry.winner === 'w' ? '#0' : '-#0';
+  }
+  if (entry.isDrawTerminal) return '0.0';
+  const ev = entry.eval || entry;
+  if (ev?.type === 'mate') {
+    if (ev.value > 0) return `#${ev.value}`;
+    if (ev.value < 0) return `-#${Math.abs(ev.value)}`;
+    return ev.winner === 'b' ? '-#0' : '#0';
+  }
+  const pawns = (ev?.value || 0) / 100;
+  if (Math.abs(pawns) < 0.05) return '0.0';
+  return (pawns > 0 ? '+' : '') + pawns.toFixed(1);
+}
+
+/**
+ * Extreu els timestamps [%clk ...] associats a l'índex exacte de mitja jugada (ply >= 1),
+ * ignorant capçaleres [...], comentaris de línia `;...` i variants secundàries `(...)`.
+ */
+function extractClocksFromPgn(cleanPgn) {
+  const clocksByPly = {};
+  let ply = 0;
+  let parenDepth = 0;
+  let i = 0;
+  const n = cleanPgn.length;
+
+  while (i < n) {
+    const ch = cleanPgn[i];
+
+    // Saltem espais
+    if (/\s/.test(ch)) {
+      i++;
+      continue;
+    }
+
+    // Comentari de línia PGN (; fins a final de línia)
+    if (ch === ';') {
+      while (i < n && cleanPgn[i] !== '\n') i++;
+      continue;
+    }
+
+    // Comentari de bloc {...}
+    if (ch === '{') {
+      const end = cleanPgn.indexOf('}', i + 1);
+      const commentText = end === -1 ? cleanPgn.slice(i + 1) : cleanPgn.slice(i + 1, end);
+      if (parenDepth === 0 && ply >= 1) {
+        const clkMatch = commentText.match(/\[%clk\s+([0-9]+(?::[0-9]+){1,2}(?:\.[0-9]+)?)\]/i);
+        if (clkMatch) {
+          const sec = parseClockToSec(clkMatch[1]);
+          if (sec !== null) clocksByPly[ply] = sec;
+        }
+      }
+      i = end === -1 ? n : end + 1;
+      continue;
+    }
+
+    // Capçaleres PGN [...] fora de comentaris
+    if (ch === '[' && parenDepth === 0) {
+      let j = i + 1;
+      let inQuotes = false;
+      while (j < n) {
+        const c = cleanPgn[j];
+        if (c === '\\' && inQuotes) {
+          j += 2;
+          continue;
+        }
+        if (c === '"') inQuotes = !inQuotes;
+        else if (c === ']' && !inQuotes) break;
+        j++;
+      }
+      i = j < n ? j + 1 : n;
+      continue;
+    }
+
+    // Variants secundàries (...)
+    if (ch === '(') {
+      parenDepth++;
+      i++;
+      continue;
+    }
+    if (ch === ')') {
+      parenDepth = Math.max(0, parenDepth - 1);
+      i++;
+      continue;
+    }
+
+    // Llegim un token normal
+    let j = i;
+    while (j < n && !/[\s{}();[\]]/.test(cleanPgn[j])) j++;
+    const token = cleanPgn.slice(i, j);
+    i = j;
+
+    if (parenDepth > 0 || !token) continue;
+    // Ignorem resultats, NAGs i números de jugada
+    if (/^(?:1-0|0-1|1\/2-1\/2|\*)$/.test(token)) continue;
+    if (/^\$\d+$/.test(token)) continue;
+    if (/^\d+\.+$/.test(token) || /^\.+$/.test(token)) continue;
+
+    // Si el número de jugada ve enganxat a la jugada (ex. "1.e4" o "12...Nf6")
+    const strippedNum = token.replace(/^\d+\.+/, '');
+    if (strippedNum && /^[KQRBNPa-hO0]/.test(strippedNum)) {
+      ply++;
+    }
+  }
+
+  return clocksByPly;
+}
+
 export function parsePgnToPositions(pgnText) {
   const chess = new Chess();
   const clean = (pgnText || '')
@@ -471,6 +750,8 @@ export function parsePgnToPositions(pgnText) {
   if (!clean) {
     throw new Error('El PGN està buit.');
   }
+
+  const clocksByPly = extractClocksFromPgn(clean);
 
   try {
     chess.loadPgn(clean);
@@ -486,7 +767,7 @@ export function parsePgnToPositions(pgnText) {
         .trim();
       chess.loadPgn(stripped);
     } catch {
-      throw new Error(`No s'ha pogut llegir el PGN (${firstErr.message}). Si véns de Chess.com, prova la pestanya "Les meves partides" per baixar el PGN oficial.`);
+      throw new Error(`No s'ha pogut llegir el PGN (${firstErr.message}). Si véns de Chess.com, prova la pestanya "Partides" per baixar el PGN oficial.`);
     }
   }
 
@@ -495,6 +776,12 @@ export function parsePgnToPositions(pgnText) {
   if (!history.length) {
     throw new Error('No s\'ha trobat cap jugada vàlida al PGN.');
   }
+
+  const { baseSec, incSec } = parseTimeControl(headers?.TimeControl);
+  const prevClock = { w: baseSec, b: baseSec };
+  let firstClockWhite = null;
+  let firstClockBlack = null;
+  let hasClocks = false;
 
   const initialFen = headers?.FEN || undefined;
   const replay = initialFen ? new Chess(initialFen) : new Chess();
@@ -510,15 +797,36 @@ export function parsePgnToPositions(pgnText) {
     promotion: null,
     color: null,
     moveNumber: 0,
-    legalMovesCount: replay.moves().length
+    legalMovesCount: replay.moves().length,
+    clockSec: null,
+    clockFormatted: '',
+    thinkSec: null
   }];
 
   for (let i = 0; i < history.length; i++) {
     const m = history[i];
+    const ply = i + 1;
     const legalBefore = replay.moves().length;
     replay.move(m);
+
+    const clockSec = Object.prototype.hasOwnProperty.call(clocksByPly, ply) ? clocksByPly[ply] : null;
+    if (clockSec !== null) {
+      hasClocks = true;
+      if (m.color === 'w' && firstClockWhite === null) firstClockWhite = clockSec;
+      if (m.color === 'b' && firstClockBlack === null) firstClockBlack = clockSec;
+    }
+
+    const clockFormatted = formatClockSec(clockSec);
+    let thinkSec = null;
+    if (clockSec !== null && prevClock[m.color] !== null) {
+      thinkSec = Math.max(0, Number((prevClock[m.color] + incSec - clockSec).toFixed(1)));
+    }
+    if (clockSec !== null) {
+      prevClock[m.color] = clockSec;
+    }
+
     positions.push({
-      ply: i + 1,
+      ply,
       fen: replay.fen(),
       san: m.san,
       uci: `${m.from}${m.to}${m.promotion || ''}`,
@@ -530,13 +838,20 @@ export function parsePgnToPositions(pgnText) {
       color: m.color,
       moveNumber: Math.floor(i / 2) + 1,
       legalMovesBefore: legalBefore,
-      legalMovesCount: replay.moves().length
+      legalMovesCount: replay.moves().length,
+      clockSec,
+      clockFormatted,
+      thinkSec
     });
   }
 
   return {
     headers: headers || {},
-    positions
+    positions,
+    timeControl: { baseSec, incSec },
+    hasClocks,
+    initialClockWhiteSec: baseSec !== null ? baseSec : firstClockWhite,
+    initialClockBlackSec: baseSec !== null ? baseSec : firstClockBlack
   };
 }
 
@@ -667,7 +982,21 @@ export class StockfishEngine {
           let parsedEval = null;
           if (mateMatch) {
             const raw = parseInt(mateMatch[1], 10);
-            parsedEval = { type: 'mate', value: isBlackToMove ? -raw : raw };
+            if (raw === 0) {
+              // Cas extrem: Stockfish retorna `score mate 0` en una posició de mat terminal
+              let mateWinner = null;
+              try {
+                const check = new Chess(fen);
+                if (check.isCheckmate()) {
+                  mateWinner = check.turn() === 'b' ? 'w' : 'b';
+                }
+              } catch {}
+              parsedEval = mateWinner
+                ? { type: 'mate', value: 0, winner: mateWinner }
+                : { type: 'mate', value: 0 };
+            } else {
+              parsedEval = { type: 'mate', value: isBlackToMove ? -raw : raw };
+            }
           } else if (cpMatch) {
             const raw = parseInt(cpMatch[1], 10);
             parsedEval = { type: 'cp', value: isBlackToMove ? -raw : raw };
@@ -685,13 +1014,18 @@ export class StockfishEngine {
                 if (pvMoves) bestPv = pvMoves;
               }
               if (onUpdate && !isBound && lineDepth >= 6) {
+                const termWinner = (bestEval?.type === 'mate' && bestEval.value === 0 && bestEval.winner)
+                  ? bestEval.winner
+                  : null;
                 onUpdate({
+                  aborted: false,
                   depth: lineDepth,
                   eval: bestEval,
                   secondEval,
                   bestMove: bestPv[0] || null,
                   pv: bestPv,
-                  secondPv
+                  secondPv,
+                  ...(termWinner ? { isMateTerminal: true, winner: termWinner } : {})
                 });
               }
             } else if (mpv === 2) {
@@ -705,6 +1039,21 @@ export class StockfishEngine {
         } else if (line.startsWith('bestmove ')) {
           const parts = line.split(/\s+/);
           const bestMove = parts[1] && parts[1] !== '(none)' ? parts[1] : null;
+          let isDrawTerm = false;
+          if (!bestMove) {
+            try {
+              const check = new Chess(fen);
+              if (check.isCheckmate()) {
+                bestEval = { type: 'mate', value: 0, winner: check.turn() === 'b' ? 'w' : 'b' };
+              } else if (check.isDraw()) {
+                bestEval = { type: 'cp', value: 0 };
+                isDrawTerm = true;
+              }
+            } catch {}
+          }
+          const termWinner = (bestEval?.type === 'mate' && bestEval.value === 0 && bestEval.winner)
+            ? bestEval.winner
+            : null;
           finish({
             aborted: false,
             depth: bestDepth || depth,
@@ -712,7 +1061,9 @@ export class StockfishEngine {
             secondEval,
             bestMove,
             pv: bestPv,
-            secondPv
+            secondPv,
+            ...(termWinner ? { isMateTerminal: true, winner: termWinner } : {}),
+            ...(isDrawTerm ? { isDrawTerminal: true } : {})
           });
         }
       };
@@ -747,22 +1098,272 @@ export class StockfishEngine {
   }
 }
 
-export function buildMoveComment(item, classification, bestSan, prevEval, currEval) {
+function sqToRC(sq) {
+  if (!sq || sq.length < 2) return null;
+  const f = FILES_LIST.indexOf(sq[0]);
+  const r = 8 - parseInt(sq[1], 10);
+  if (f < 0 || f > 7 || r < 0 || r > 7 || Number.isNaN(r)) return null;
+  return [r, f];
+}
+
+function getAttackedEnemyPiecesFromSquare(board, sq, pieceType, color) {
+  const rc = sqToRC(sq);
+  if (!rc) return [];
+  const [r0, f0] = rc;
+  const enemyColor = color === 'w' ? 'b' : 'w';
+  const targets = [];
+
+  const pushIfEnemy = (r, f) => {
+    if (r < 0 || r > 7 || f < 0 || f > 7) return false;
+    const p = board[r][f];
+    if (!p) return true;
+    if (p.color === enemyColor) {
+      targets.push({ sq: `${FILES_LIST[f]}${8 - r}`, type: p.type, color: p.color });
+    }
+    return false;
+  };
+
+  if (pieceType === 'p') {
+    const dr = color === 'w' ? -1 : 1;
+    pushIfEnemy(r0 + dr, f0 - 1);
+    pushIfEnemy(r0 + dr, f0 + 1);
+    return targets;
+  }
+
+  if (pieceType === 'n') {
+    const jumps = [[-2, -1], [-2, 1], [-1, -2], [-1, 2], [1, -2], [1, 2], [2, -1], [2, 1]];
+    for (const [dr, df] of jumps) {
+      pushIfEnemy(r0 + dr, f0 + df);
+    }
+    return targets;
+  }
+
+  const dirs = [];
+  if (pieceType === 'b' || pieceType === 'q') {
+    dirs.push([-1, -1], [-1, 1], [1, -1], [1, 1]);
+  }
+  if (pieceType === 'r' || pieceType === 'q') {
+    dirs.push([-1, 0], [1, 0], [0, -1], [0, 1]);
+  }
+  for (const [dr, df] of dirs) {
+    let r = r0 + dr;
+    let f = f0 + df;
+    while (r >= 0 && r <= 7 && f >= 0 && f <= 7) {
+      if (!pushIfEnemy(r, f)) break;
+      r += dr;
+      f += df;
+    }
+  }
+  return targets;
+}
+
+function findPinFromSquare(board, sq, pieceType, color) {
+  if (!['b', 'r', 'q'].includes(pieceType)) return null;
+  const rc = sqToRC(sq);
+  if (!rc) return null;
+  const [r0, f0] = rc;
+  const enemyColor = color === 'w' ? 'b' : 'w';
+  const dirs = [];
+  if (pieceType === 'b' || pieceType === 'q') {
+    dirs.push([-1, -1], [-1, 1], [1, -1], [1, 1]);
+  }
+  if (pieceType === 'r' || pieceType === 'q') {
+    dirs.push([-1, 0], [1, 0], [0, -1], [0, 1]);
+  }
+
+  let relativePin = null;
+  for (const [dr, df] of dirs) {
+    let r = r0 + dr;
+    let f = f0 + df;
+    let firstEnemy = null;
+    while (r >= 0 && r <= 7 && f >= 0 && f <= 7) {
+      const p = board[r][f];
+      if (!p) {
+        r += dr;
+        f += df;
+        continue;
+      }
+      if (!firstEnemy) {
+        if (p.color !== enemyColor || !['n', 'b', 'r', 'q'].includes(p.type)) break;
+        firstEnemy = p;
+        r += dr;
+        f += df;
+        continue;
+      }
+      if (p.color === enemyColor) {
+        if (p.type === 'k') {
+          return `Clavada ${PIECE_OF_CA[pieceType]} sobre ${PIECE_ARTICLE_CA[firstEnemy.type]} davant el Rei.`;
+        }
+        if (p.type === 'q' && PIECE_VALUE[firstEnemy.type] < PIECE_VALUE.q && !relativePin) {
+          relativePin = `Clavada ${PIECE_OF_CA[pieceType]} sobre ${PIECE_ARTICLE_CA[firstEnemy.type]} davant la Dama.`;
+        }
+      }
+      break;
+    }
+  }
+  return relativePin;
+}
+
+/**
+ * Detecta motius tàctics reals (en català) usant chess.js i SEE legal.
+ */
+export function detectTacticalMotifs({ prevFen, currFen, moveObj, prevEvalEntry, currEvalEntry, classification }) {
+  const motifs = [];
+  if (!prevFen || !currFen || !moveObj?.to || !moveObj?.color) return motifs;
+
+  const mover = moveObj.color;
+  const capturedVal = moveObj.captured ? (PIECE_VALUE[moveObj.captured] || 0) : 0;
+  const movedUci = moveObj.uci || `${moveObj.from || ''}${moveObj.to || ''}${moveObj.promotion || ''}`;
+  const movedSanClean = (moveObj.san || '').replace(/[+#!?]+$/g, '');
+
+  try {
+    const currChess = new Chess(currFen);
+    const prevChess = new Chess(prevFen);
+    const isTerminalMate = Boolean(currEvalEntry?.isMateTerminal || currChess.isCheckmate());
+    const board = currChess.board();
+
+    // 1. Peça penjada deixada de franc (mistake / blunder / inaccuracy)
+    if (['mistake', 'blunder', 'inaccuracy'].includes(classification) && !isTerminalMate) {
+      let hungMsg = null;
+      const movedPieceNow = currChess.get(moveObj.to);
+      if (movedPieceNow && movedPieceNow.color === mover && ['n', 'b', 'r', 'q'].includes(movedPieceNow.type)) {
+        const seeDest = staticExchangeEvalOnSquare(currFen, moveObj.to);
+        if (capturedVal + seeDest <= -2) {
+          hungMsg = `Deixes ${PIECE_ARTICLE_CA[movedPieceNow.type]} a ${moveObj.to} sense defensa.`;
+        }
+      }
+
+      if (!hungMsg) {
+        let worstPiece = null;
+        for (let r = 0; r < 8; r++) {
+          for (let f = 0; f < 8; f++) {
+            const p = board[r][f];
+            if (!p || p.color !== mover || !['n', 'b', 'r', 'q'].includes(p.type)) continue;
+            const sq = `${FILES_LIST[f]}${8 - r}`;
+            if (sq === moveObj.to) continue;
+            const hadBefore = prevChess.get(sq);
+            if (!hadBefore || hadBefore.color !== mover || hadBefore.type !== p.type) continue;
+            const seeAfter = staticExchangeEvalOnSquare(currFen, sq);
+            if (seeAfter <= -2) {
+              const seeBefore = staticExchangeEvalOnSquare(prevFen, sq);
+              if (seeBefore > -2) {
+                const lossScore = Math.abs(seeAfter);
+                if (!worstPiece || lossScore > worstPiece.lossScore) {
+                  worstPiece = { type: p.type, sq, lossScore };
+                }
+              }
+            }
+          }
+        }
+        if (worstPiece) {
+          hungMsg = `Deixes ${PIECE_ARTICLE_CA[worstPiece.type]} a ${worstPiece.sq} sense defensa.`;
+        }
+      }
+      if (hungMsg) motifs.push(hungMsg);
+    }
+
+    // 2. Captura gratuïta desaprofitada (miss / mistake / blunder)
+    if (['miss', 'mistake', 'blunder'].includes(classification) && prevEvalEntry?.bestMove && prevEvalEntry.bestMove.length >= 4) {
+      const bestUci = prevEvalEntry.bestMove;
+      if (bestUci !== movedUci) {
+        const simPrev = new Chess(prevFen);
+        const bestMoveObj = simPrev.move({
+          from: bestUci.slice(0, 2),
+          to: bestUci.slice(2, 4),
+          promotion: bestUci.length >= 5 ? bestUci[4] : undefined
+        });
+        if (bestMoveObj?.captured && !(moveObj.captured && moveObj.to === bestMoveObj.to)) {
+          const bestCapVal = PIECE_VALUE[bestMoveObj.captured] || 0;
+          const seeAfterBest = staticExchangeEvalOnSquare(simPrev.fen(), bestMoveObj.to);
+          if (bestCapVal + seeAfterBest >= 2) {
+            motifs.push(`Es podia guanyar ${PIECE_ARTICLE_CA[bestMoveObj.captured]} rival a ${bestMoveObj.to} amb ${bestMoveObj.san}.`);
+          }
+        }
+      }
+    }
+
+    // 3. Forquilla / atac doble (brilliant / great / best / excellent / good)
+    if (['brilliant', 'great', 'best', 'excellent', 'good'].includes(classification) && !isTerminalMate) {
+      const movedPieceNow = currChess.get(moveObj.to);
+      if (movedPieceNow && movedPieceNow.color === mover && ['p', 'n', 'b', 'r', 'q'].includes(movedPieceNow.type)) {
+        const seeAtDest = staticExchangeEvalOnSquare(currFen, moveObj.to);
+        const safeEnough = classification !== 'good' || capturedVal + seeAtDest > -2 || currChess.inCheck();
+        if (safeEnough) {
+          const rawTargets = getAttackedEnemyPiecesFromSquare(board, moveObj.to, movedPieceNow.type, mover);
+          const kingTarget = rawTargets.find((t) => t.type === 'k') || null;
+          const pieceTargets = rawTargets.filter((t) => ['n', 'b', 'r', 'q'].includes(t.type));
+
+          const enrichedPieces = pieceTargets.map((t) => ({
+            ...t,
+            val: PIECE_VALUE[t.type] || 0,
+            see: staticExchangeEvalOnSquare(currFen, t.sq)
+          }));
+          enrichedPieces.sort((a, b) => b.val - a.val || a.see - b.see);
+
+          if (kingTarget && enrichedPieces.length >= 1) {
+            motifs.push(`Forquilla! Ataques alhora el Rei i ${PIECE_ARTICLE_CA[enrichedPieces[0].type]}.`);
+          } else {
+            const higherValTargets = enrichedPieces.filter((t) => t.val > (PIECE_VALUE[movedPieceNow.type] || 0));
+            const undefendedTargets = enrichedPieces.filter((t) => t.see < 0);
+            const chosen = higherValTargets.length >= 2
+              ? higherValTargets
+              : (undefendedTargets.length >= 2 ? undefendedTargets : null);
+            if (chosen) {
+              motifs.push(`Atac doble sobre ${PIECE_ARTICLE_CA[chosen[0].type]} i ${PIECE_ARTICLE_CA[chosen[1].type]}.`);
+            }
+          }
+        }
+      }
+    }
+
+    // 4. Clavada (brilliant / great / best / excellent)
+    if (['brilliant', 'great', 'best', 'excellent'].includes(classification) && !isTerminalMate) {
+      const movedPieceNow = currChess.get(moveObj.to);
+      if (movedPieceNow && movedPieceNow.color === mover && ['b', 'r', 'q'].includes(movedPieceNow.type)) {
+        const pinMsg = findPinFromSquare(board, moveObj.to, movedPieceNow.type, mover);
+        if (pinMsg) motifs.push(pinMsg);
+      }
+    }
+
+    // 5. Enroc en jugades bones
+    if (
+      (movedSanClean === 'O-O' || movedSanClean === 'O-O-O') &&
+      ['brilliant', 'great', 'best', 'excellent', 'good', 'book'].includes(classification)
+    ) {
+      motifs.push('Enroc segur per protegir el Rei i activar la Torre.');
+    }
+  } catch {
+    return motifs;
+  }
+
+  return motifs;
+}
+
+export function buildMoveComment(item, classification, bestSan, prevEval, currEval, motifs = []) {
+  const primaryMotif = Array.isArray(motifs) && motifs.length > 0 ? motifs[0] : null;
+
   if (classification === 'book') {
-    return item.openingName
+    const base = item.openingName
       ? `Jugada teòrica (${item.openingName}).`
       : 'Jugada de llibre d\'obertures.';
+    return primaryMotif ? `${base} ${primaryMotif}` : base;
   }
   if (classification === 'brilliant') {
-    return 'Sacrifici brillant! Entregues material de forma tàctica i la posició surt reforçada.';
+    const base = 'Sacrifici brillant! Entregues material i la posició surt reforçada.';
+    return primaryMotif ? `${base} ${primaryMotif}` : base;
   }
   if (classification === 'great') {
-    return 'Gran jugada! Era l\'única continuació bona en una posició crítica.';
+    const base = 'Gran jugada! Era l\'única continuació bona en una posició crítica.';
+    return primaryMotif ? `${base} ${primaryMotif}` : base;
   }
   if (classification === 'miss') {
-    return bestSan
-      ? `Oportunitat perduda. Es podia aprofitar la posició amb ${bestSan}.`
+    const base = bestSan
+      ? `Oportunitat perduda. Es podia aprofitar amb ${bestSan}.`
       : 'Oportunitat perduda en una posició clarament favorable.';
+    if (primaryMotif && (!bestSan || !primaryMotif.includes(bestSan))) {
+      return `${base} ${primaryMotif}`;
+    }
+    return primaryMotif || base;
   }
   if (currEval?.type === 'mate') {
     const winningColor = currEval.value > 0 ? 'w' : 'b';
@@ -771,15 +1372,24 @@ export function buildMoveComment(item, classification, bestSan, prevEval, currEv
     if (winningColor === item.color) {
       return `Força escac i mat en ${mateIn}.`;
     }
-    return `Permet escac i mat en ${mateIn}.`;
+    return primaryMotif ? `Permet escac i mat en ${mateIn}. ${primaryMotif}` : `Permet escac i mat en ${mateIn}.`;
   }
   if (classification === 'best') {
-    return 'Exactament la millor jugada de Stockfish.';
+    return primaryMotif
+      ? `${primaryMotif} És la millor jugada de Stockfish.`
+      : 'Exactament la millor jugada de Stockfish.';
   }
   if (classification === 'excellent') {
-    return 'Alternativa molt precisa, pràcticament equivalent a la millor.';
+    return primaryMotif
+      ? `${primaryMotif} Alternativa molt precisa.`
+      : 'Alternativa molt precisa, pràcticament equivalent a la millor.';
   }
   if (classification === 'good') {
+    if (primaryMotif) {
+      return bestSan
+        ? `${primaryMotif} Stockfish preferia lleugerament ${bestSan}.`
+        : primaryMotif;
+    }
     return bestSan
       ? `Jugada sòlida; Stockfish preferia lleugerament ${bestSan}.`
       : 'Jugada sòlida que manté la posició.';
@@ -787,18 +1397,25 @@ export function buildMoveComment(item, classification, bestSan, prevEval, currEv
   const prevStr = formatEval(prevEval);
   const currStr = formatEval(currEval);
   if (classification === 'inaccuracy') {
-    return bestSan
+    const base = bestSan
       ? `Petita imprecisió (${prevStr} → ${currStr}). Era millor ${bestSan}.`
       : `Petita imprecisió (${prevStr} → ${currStr}).`;
+    return primaryMotif ? `${base} ${primaryMotif}` : base;
   }
   if (classification === 'mistake') {
-    return bestSan
+    const base = bestSan
       ? `Error important (${prevStr} → ${currStr}). La millor jugada era ${bestSan}.`
       : `Error important (${prevStr} → ${currStr}).`;
+    return primaryMotif && (!bestSan || !primaryMotif.includes(bestSan))
+      ? `${base} ${primaryMotif}`
+      : (primaryMotif || base);
   }
-  return bestSan
+  const base = bestSan
     ? `Pifiada decisiva (${prevStr} → ${currStr}). Calia jugar ${bestSan}.`
     : `Pifiada decisiva (${prevStr} → ${currStr}).`;
+  return primaryMotif && (!bestSan || !primaryMotif.includes(bestSan))
+    ? `${base} ${primaryMotif}`
+    : (primaryMotif || base);
 }
 
 /**
@@ -900,12 +1517,22 @@ export function evaluateSingleMove({
     ? { type: 'mate', value: 0, winner: currEvalEntry.winner, label: 'MAT' }
     : currEvalEntry?.eval || { type: 'cp', value: 0 };
 
+  const motifs = detectTacticalMotifs({
+    prevFen,
+    currFen,
+    moveObj,
+    prevEvalEntry,
+    currEvalEntry,
+    classification
+  });
+
   const comment = buildMoveComment(
     { color: moveObj.color, openingName },
     classification,
     bestSan,
     prevEvalEntry?.eval,
-    currEvalEntry?.eval
+    currEvalEntry?.eval,
+    motifs
   );
 
   return {
@@ -916,6 +1543,7 @@ export function evaluateSingleMove({
     bestSan,
     bestLineSan: bestSanList,
     comment,
+    motifs,
     isSacrifice
   };
 }
@@ -1057,7 +1685,13 @@ export async function analyzeGame(engine, pgnText, depth = 12, onProgress = null
   if (typeof engine.newGame === 'function') {
     await engine.newGame();
   }
-  const { headers, positions } = parsePgnToPositions(pgnText);
+  const {
+    headers,
+    positions,
+    hasClocks,
+    initialClockWhiteSec,
+    initialClockBlackSec
+  } = parsePgnToPositions(pgnText);
   const totalPos = positions.length;
 
   const evals = [];
@@ -1169,6 +1803,17 @@ export async function analyzeGame(engine, pgnText, depth = 12, onProgress = null
     phaseAcc[currPos.color][phase].push(res.accuracy);
     counts[currPos.color][res.classification] += 1;
 
+    let timeFlag = null;
+    if (currPos.clockSec !== null && currPos.clockSec < 15) {
+      timeFlag = 'time_trouble';
+    } else if (
+      currPos.thinkSec !== null &&
+      currPos.thinkSec < 2.0 &&
+      ['mistake', 'blunder', 'miss'].includes(res.classification)
+    ) {
+      timeFlag = 'rush';
+    }
+
     moves.push({
       ply: i,
       moveNumber: currPos.moveNumber,
@@ -1197,7 +1842,12 @@ export async function analyzeGame(engine, pgnText, depth = 12, onProgress = null
       nextBestMoveUci: currEvalEntry.bestMove,
       nextBestLineSan: currEvalEntry.pv?.length ? uciLineToSan(currPos.fen, currEvalEntry.pv, 5) : [],
       openingName: lastOpeningName,
-      comment: res.comment
+      motifs: res.motifs || [],
+      comment: res.comment,
+      clockSec: currPos.clockSec ?? null,
+      clockFormatted: currPos.clockFormatted || '',
+      thinkSec: currPos.thinkSec ?? null,
+      timeFlag
     });
   }
 
@@ -1269,8 +1919,64 @@ export async function analyzeGame(engine, pgnText, depth = 12, onProgress = null
       },
       result: resultStr
     },
+    hasClocks: Boolean(hasClocks),
+    initialClockWhiteSec: initialClockWhiteSec ?? null,
+    initialClockBlackSec: initialClockBlackSec ?? null,
     depth
   };
+}
+
+/**
+ * Reconstrueix un PGN anotat complet amb capçaleres, NAGs estàndard, [%eval], [%clk] i comentaris.
+ */
+export function buildAnnotatedPgn(review) {
+  if (!review) return '';
+  const srcHeaders = review.headers || {};
+  const headers = { ...srcHeaders };
+  if (!headers.White && review.summary?.white?.name) headers.White = review.summary.white.name;
+  if (!headers.Black && review.summary?.black?.name) headers.Black = review.summary.black.name;
+  if (!headers.Result && review.summary?.result) headers.Result = review.summary.result;
+  headers.Annotator = 'Chess Local Review (Stockfish 19 WASM)';
+
+  const escapeHeader = (val) => String(val ?? '')
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"')
+    .trim();
+  const headerLines = Object.entries(headers)
+    .filter(([, val]) => val !== undefined && val !== null && String(val) !== '')
+    .map(([key, val]) => `[${key} "${escapeHeader(val)}"]`);
+
+  const moves = Array.isArray(review.moves) ? review.moves : [];
+  const moveTokens = [];
+
+  for (let i = 0; i < moves.length; i++) {
+    const m = moves[i];
+    const prefix = m.color === 'w'
+      ? `${m.moveNumber}. `
+      : (i === 0 ? `${m.moveNumber}... ` : '');
+    const nag = NAG_BY_CLASS[m.classification] || '';
+    const movePart = nag ? `${prefix}${m.san} ${nag}` : `${prefix}${m.san}`;
+
+    const commentParts = [];
+    const evalTag = formatPgnEvalTag(m.evalEntry || m.eval);
+    commentParts.push(`[%eval ${evalTag}]`);
+    if (m.clockSec !== null && m.clockSec !== undefined && Number.isFinite(m.clockSec)) {
+      const clkTag = formatPgnClockTag(m.clockSec);
+      if (clkTag) commentParts.push(`[%clk ${clkTag}]`);
+    }
+    if (m.comment) {
+      const safeComment = String(m.comment).replace(/[{}]/g, '').replace(/\s+/g, ' ').trim();
+      if (safeComment) commentParts.push(safeComment);
+    }
+
+    moveTokens.push(`${movePart} {${commentParts.join(' ')}}`);
+  }
+
+  const result = review.summary?.result || headers.Result || '*';
+  moveTokens.push(result);
+
+  return `${headerLines.join('\n')}\n\n${moveTokens.join(' ')}\n`;
 }
 
 /**
@@ -1290,7 +1996,9 @@ export async function fetchGameByIdFromApi(usernames, gameId) {
       const archData = await archRes.json();
       const archives = archData?.archives || [];
       for (let i = archives.length - 1; i >= Math.max(0, archives.length - 3); i--) {
-        const gRes = await fetch(archives[i]);
+        const archiveUrl = String(archives[i] || '');
+        if (!archiveUrl.startsWith('https://api.chess.com/')) continue;
+        const gRes = await fetch(archiveUrl);
         if (!gRes.ok) continue;
         const gData = await gRes.json();
         const found = (gData?.games || []).find((g) => g.url && g.url.endsWith(`/${targetId}`) && g.pgn);
@@ -1322,7 +2030,9 @@ export async function fetchRecentChessComGames(username, limit = 12) {
 
   const collected = [];
   for (let i = archives.length - 1; i >= 0 && collected.length < limit; i--) {
-    const gRes = await fetch(archives[i]);
+    const archiveUrl = String(archives[i] || '');
+    if (!archiveUrl.startsWith('https://api.chess.com/')) continue;
+    const gRes = await fetch(archiveUrl);
     if (!gRes.ok) continue;
     const gData = await gRes.json();
     const games = (gData?.games || []).slice().reverse();

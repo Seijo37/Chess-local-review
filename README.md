@@ -10,20 +10,22 @@ Funciona amb **Stockfish 19 Lite WASM** (`~1,85 MB`, single-threaded) executat d
 
 - **Anàlisi 100% local:** El motor **Stockfish 19 Lite WASM** i `chess.js` v1.4.0 corren íntegrament al teu ordinador dins del *Side Panel* del navegador.
 - **Respectuós amb el Fair Play:** El content script (`content/chesscom-reader.js`) **bloqueja l'anàlisi** si detecta que la partida encara està en curs. Pensat exclusivament per revisar partides ja finalitzades.
-- **Estètica nativa de Chess.com:** Interfície en *dark mode* oficial (`#302e2b` / `#262421` / `#81b64c`), tauler clàssic verd i crema (`#eeeed2` / `#769656`) i peces vectorials SVG clàssiques (sense dependència de fonts Unicode).
-- **3 maneres d'importar una partida:**
-  1. **Pestanya actual:** Llegeix automàticament una partida acabada oberta a Chess.com (incloent peces `data-figurine` / `icon-font-chess`) i, si falla la lectura del DOM, cerca el PGN oficial via `gameId` a l'API pública de Chess.com.
-  2. **Les meves partides:** Consulta les últimes 12 partides acabades d'un usuari mitjançant l'API pública oficial (`api.chess.com/pub/player/<usuari>/games/archives`).
-  3. **PGN manual:** Enganxa qualsevol PGN amb neteja automàtica de comentaris `{[%clk ...]}` i anotacions.
-- **Revisió estil *Game Review*:**
-  - **Precisió (%)** per a Blanques i Negres calculada a partir de la pèrdua esperada de victòria (*win % loss*).
-  - **Requadres de Performance (Elo estimat i ACPL)** + valoració per **fases de la partida** (*Obertura · Mig joc · Final*).
-  - **Classificació de jugades (10 tipus clicables):** `Brillant (!!)`, `Gran jugada (!)`, `Millor (★)`, `Excel·lent (✓)`, `Bona (·)`, `Llibre (L)`, `Imprecisió (?!)`, `Error (?)`, `Oportunitat (×)` i `Pifiada (??)`. Clicar qualsevol xip del resum salta directament a la següent jugada d'aquell tipus.
-  - **Tauler SVG interactiu (mode variant en viu):** Pots **clicar o arrossegar peces** des de qualsevol posició per provar jugades alternatives (inclòs selector de coronació, ressaltat de rei en escac, franges de jugadors amb peces capturades / avantatge de material `+N`, gir automàtic si jugues amb Negres i botó **Provar millor jugada**). Stockfish 19 analitza la variant en temps real (`MultiPV = 2`) actualitzant la barra d'avaluació, la fletxa de millor continuació i la classificació de la jugada provada, amb botons per desfer o tornar a la partida original.
-  - **Barra d'avaluació** vertical dinàmica (que gira sincronitzada amb el tauler) i **gràfic SVG d'avaluació** clicable.
-  - **Navegació completa** amb botons i dreceres de teclat (`←`, `→`, `Home`, `End`, `Esc` per sortir de la variant o cancel·lar coronació).
-  - **Selector de profunditat:** Ràpida (`d10`), Equilibrada (`d12`), Profunda (`d14`) i Màxima (`d16`).
-  - **Exportació ràpida:** Botó per copiar el PGN i obrir `lichess.org/paste`.
+- **Estètica nativa de Chess.com:** Interfície en *dark mode* oficial (`#302e2b` / `#262421` / `#81b64c`), tauler clàssic verd i crema (`#eeeed2` / `#769656`), peces vectorials SVG clàssiques i mini-icones SVG a la barra de material capturat.
+- **4 pestanyes d'entrada i gestió:**
+  1. **Pestanya:** Llegeix automàticament una partida acabada oberta a Chess.com (incloent navegació SPA i peces `data-figurine` / `icon-font-chess`) i, si falla el DOM, cerca el PGN oficial via `gameId` a l'API pública.
+  2. **Partides:** Consulta les últimes 12 partides acabades d'un usuari via l'API pública oficial (`api.chess.com/pub/player/<usuari>/games/archives`) amb badges de resultat (`G` / `P` / `=`) i data.
+  3. **PGN:** Enganxa qualsevol PGN (inclòs suport per a `[FEN "..."]` personalitzat i comentaris `{[%clk ...]}`).
+  4. **Historial:** Memòria cau local LRU (`chrome.storage.local`, fins a 15 partides) per reobrir partides ja analitzades a l'instant (`0 ms`) sense recalcular amb Stockfish.
+- **Revisió completa estil *Game Review*:**
+  - **Precisió (%)**, **Requadres de Performance (Elo estimat en múltiples de 50 + ACPL)** i **valoració per fases** (*Obertura · Mig joc · Final*).
+  - **10 classificacions calibrades i clicables:** `Brillant (!!)`, `Gran jugada (!)`, `Millor (★)`, `Excel·lent (✓)`, `Bona (·)`, `Llibre (L)`, `Imprecisió (?!)`, `Error (?)`, `Oportunitat (×)` i `Pifiada (??)`. Clicar qualsevol xip del resum salta a la següent jugada d'aquell tipus.
+  - **Coach Tàctic en català:** Detecta i explica motius reals (forquilla/atac doble, clavada, peça penjada sense defensa, captura gratuïta desaprofitada, amenaces de mat i enroc).
+  - **Mode *Retry Mistakes* («🎯 Tornar a provar» / «🎯 Practicar errors»):** Amaga la fletxa i la millor línia perquè puguis trobar tu mateix la millor jugada al tauler (amb pista de casella d'origen, acceptació d'alternatives bones `≤ 2,5%`, botó de revelar i salt al següent error).
+  - **Barra d'avaluació calibrada estil Chess.com:** Amplada de `28px` alineada al píxel amb el tauler, línia central del `50%`, escala expressiva `[4%..96%]` per centipeons i `0%`/`100%` només per mats, etiquetes compactes (`1.4`, `M3`, `1-0`, `0-1`, `½`, `99+`), tooltip detallat i inversió sincronitzada amb `Girar tauler`.
+  - **Tauler SVG interactiu (mode *Variant en viu*):** Clica o arrossega peces per explorar variants (amb coronació, rei en escac en vermell, gir automàtic si jugues amb Negres, selector de profunditat en viu `d12`–`d18`, botó de **⏸ Pausar / ▶ Reprendre** Stockfish i botó **Provar millor jugada**).
+  - **Rellotges `[%clk]` i temps pensat:** Mostra el temps restant a cada franja de jugador (en vermell si `< 15s`) i el temps pensat a cada moviment (marcant jugades precipitades en errors `< 2s`).
+  - **Sons de jugada locals (Web Audio API):** Efectes suaus de tauler de fusta per a moviment, captura, escac, enroc, coronació, fi de partida i encert/error al mode *Retry*, amb botó **🔊 / 🔇** a la capçalera.
+  - **Exportació:** Botó **📋 PGN anotat** (copia i descarrega `.pgn` amb `{[%eval ...] [%clk ...]}` i comentaris tàctics) i botó **↗ Copiar per a Lichess**.
 
 ---
 
@@ -42,10 +44,11 @@ Funciona amb **Stockfish 19 Lite WASM** (`~1,85 MB`, single-threaded) executat d
 ## 🎮 Ús ràpid
 
 1. **Pestanya:** Obre qualsevol partida **acabada** a Chess.com i prem **Analitzar partida actual**.
-2. **Les meves partides:** Escriu el teu nom d'usuari de Chess.com (es desa en local) i prem **Carregar** per analitzar en 1 clic qualsevol de les teves últimes 12 partides via l'API pública oficial.
-3. **PGN manual:** Enganxa un PGN copiat d'enlloc i prem **Analitzar PGN**.
+2. **Partides:** Escriu el teu nom d'usuari de Chess.com (es desa en local) i prem **Carregar** per analitzar en 1 clic qualsevol de les teves últimes 12 partides via l'API pública oficial.
+3. **PGN:** Enganxa un PGN copiat d'enlloc i prem **Analitzar PGN**.
+4. **Historial:** Reobre instantàniament qualsevol partida analitzada anteriorment des de la catxé local.
 
-Pots navegar per la partida amb els botons `|◄`, `◄`, `►`, `►|`, amb les tecles `←`, `→`, `Home`, `End` (`Esc` per sortir d'una variant), o fent clic al **gràfic d'avaluació** i a la **taula de jugades** (la taula fa *scroll* només dins el seu marc intern sense moure la pàgina). També pots **moure peces directament sobre el tauler** (clic-clic o arrossegant) per explorar variants alternatives amb anàlisi en temps real de Stockfish.
+Pots navegar per la partida amb els botons `|◄`, `◄`, `►`, `►|`, amb les tecles `←`, `→`, `Home`, `End` (`Esc` per sortir d'una variant, d'un repte *Retry* o cancel·lar coronació), o fent clic al **gràfic d'avaluació** i a la **taula de jugades** (la taula fa *scroll* només dins el seu marc intern sense moure la pàgina).
 
 ---
 
@@ -82,7 +85,7 @@ accuracy = clamp(103.1668 × exp(-0.04354 × winLoss) - 3.1669, 0, 100)
 
 - **No detecta la partida actual:** Recarrega la pestanya de Chess.com (`F5`) després d'instal·lar o actualitzar l'extensió a `chrome://extensions`.
 - **Surt `Bloqueig de Fair Play`:** La partida sembla en curs; l'extensió només s'activa quan la partida ja ha finalitzat.
-- **No llegeix el PGN del DOM:** L'extensió intenta automàticament baixar el PGN oficial via l'API pública de Chess.com; si no el troba, fes servir la pestanya **Les meves partides**.
+- **No llegeix el PGN del DOM:** L'extensió intenta automàticament baixar el PGN oficial via l'API pública de Chess.com; si no el troba, fes servir la pestanya **Partides**.
 
 ---
 
@@ -95,10 +98,12 @@ chess-local-review/
 ├── content/
 │   └── chesscom-reader.js     # Lector de només lectura amb protecció Fair Play
 ├── sidepanel/
-│   ├── index.html             # Estructura del Side Panel
-│   ├── styles.css             # Tema dark mode estil Chess.com
-│   ├── app.js                 # Lògica d'UI, tauler SVG, gràfic i navegació
-│   ├── analyzer.js            # Stockfish WASM worker, càlculs i client API pública
+│   ├── index.html             # Estructura del Side Panel (4 pestanyes, Retry, Variant)
+│   ├── styles.css             # Tema dark mode oficial estil Chess.com
+│   ├── app.js                 # UI, tauler SVG interactiu, barra d'avaluació, Retry i Variant
+│   ├── analyzer.js            # Stockfish WASM, SEE, Coach Tàctic, rellotges i PGN anotat
+│   ├── storage.js             # Catxé local LRU (15 partides) i Historial
+│   ├── sounds.js              # Sintetitzador de sons locals (Web Audio API)
 │   └── pieces.js              # 12 peces vectorials SVG clàssiques (Cburnett)
 ├── vendor/
 │   ├── stockfish.js           # Stockfish 19 Lite single-threaded loader

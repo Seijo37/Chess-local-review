@@ -17,6 +17,11 @@ chrome.sidePanel
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.type === 'GET_ACTIVE_CHESS_GAME') {
+    // Només acceptem peticions des de pàgines internes de l'extensió (Side Panel), no des de content scripts
+    if (sender?.tab) {
+      sendResponse({ ok: false, reason: 'unauthorized_sender' });
+      return false;
+    }
     (async () => {
       try {
         const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });

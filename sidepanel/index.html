@@ -16,21 +16,25 @@
           <span class="subtitle">Stockfish 19 WASM · 100% local</span>
         </div>
       </div>
-      <div class="depth-wrap" title="Profunditat d'anàlisi de Stockfish">
-        <select id="depthSelect" aria-label="Profunditat d'anàlisi">
-          <option value="10">Ràpida (d10)</option>
-          <option value="12" selected>Equilibrada (d12)</option>
-          <option value="14">Profunda (d14)</option>
-          <option value="16">Màxima (d16)</option>
-        </select>
+      <div class="topbar-controls">
+        <button id="btnMute" class="icon-btn" type="button" title="Silenciar sons" aria-label="Silenciar sons" aria-pressed="false">🔊</button>
+        <div class="depth-wrap" title="Profunditat d'anàlisi de Stockfish">
+          <select id="depthSelect" aria-label="Profunditat d'anàlisi">
+            <option value="10">Ràpida (d10)</option>
+            <option value="12" selected>Equilibrada (d12)</option>
+            <option value="14">Profunda (d14)</option>
+            <option value="16">Màxima (d16)</option>
+          </select>
+        </div>
       </div>
     </header>
 
     <section class="source-card">
       <div class="tabs" role="tablist">
         <button class="tab active" data-tab="tab-current" role="tab">Pestanya</button>
-        <button class="tab" data-tab="tab-api" role="tab">Les meves partides</button>
-        <button class="tab" data-tab="tab-pgn" role="tab">PGN manual</button>
+        <button class="tab" data-tab="tab-api" role="tab">Partides</button>
+        <button class="tab" data-tab="tab-pgn" role="tab">PGN</button>
+        <button class="tab" data-tab="tab-history" role="tab">Historial</button>
       </div>
 
       <div id="tab-current" class="tab-panel active">
@@ -53,6 +57,14 @@
       <div id="tab-pgn" class="tab-panel">
         <textarea id="pgnInput" rows="4" placeholder="Enganxa aquí el PGN de la partida..."></textarea>
         <button id="btnAnalyzePgn" class="btn primary full">Analitzar PGN</button>
+      </div>
+
+      <div id="tab-history" class="tab-panel">
+        <div class="history-toolbar">
+          <span id="historyCountLabel" class="hint">Partides revisades desades localment</span>
+          <button id="btnClearHistory" class="btn ghost tiny" type="button">Buidar historial</button>
+        </div>
+        <div id="historyList" class="games-list history-list"></div>
       </div>
     </section>
 
@@ -108,8 +120,10 @@
 
         <div class="counts-grid" id="countsGrid" title="Clica un tipus per saltar a les jugades"></div>
         <div class="summary-actions">
-          <button id="btnFlip" class="btn ghost small">⇄ Girar tauler</button>
-          <button id="btnLichess" class="btn ghost small">↗ Copiar per a Lichess</button>
+          <button id="btnPracticeErrors" class="btn primary small summary-practice-btn" type="button">🎯 Practicar errors</button>
+          <button id="btnFlip" class="btn ghost small" type="button">⇄ Girar tauler</button>
+          <button id="btnExportPgn" class="btn ghost small" type="button">📋 PGN anotat</button>
+          <button id="btnLichess" class="btn ghost small" type="button">↗ Lichess</button>
         </div>
       </section>
 
@@ -117,11 +131,32 @@
         <div class="branch-header">
           <span class="branch-pill">🌿 Variant en viu</span>
           <div class="branch-actions">
-            <button id="btnBranchUndo" class="btn ghost tiny" title="Desfer última jugada">← Desfer</button>
-            <button id="btnBranchExit" class="btn secondary tiny" title="Tornar a la partida (Esc)">↩ Tornar a la partida</button>
+            <select id="branchDepthSelect" class="branch-depth-select" aria-label="Profunditat de la variant" title="Profunditat d'anàlisi en viu">
+              <option value="12" selected>d12</option>
+              <option value="14">d14</option>
+              <option value="16">d16</option>
+              <option value="18">d18</option>
+            </select>
+            <button id="btnBranchPause" class="btn ghost tiny" type="button" title="Pausar o reprendre l'anàlisi en viu">⏸ Pausar</button>
+            <button id="btnBranchUndo" class="btn ghost tiny" type="button" title="Desfer última jugada">← Desfer</button>
+            <button id="btnBranchExit" class="btn secondary tiny" type="button" title="Tornar a la partida (Esc)">↩ Tornar</button>
           </div>
         </div>
         <div id="branchMoves" class="branch-moves"></div>
+      </section>
+
+      <section id="retryBar" class="retry-bar hidden">
+        <div class="retry-header">
+          <span id="retryTitle" class="retry-title">🎯 Troba una jugada millor</span>
+          <span id="retryCounter" class="retry-counter"></span>
+        </div>
+        <div id="retryFeedback" class="retry-feedback hidden"></div>
+        <div class="retry-actions">
+          <button id="btnRetryHint" class="btn ghost tiny" type="button">💡 Pista</button>
+          <button id="btnRetryReveal" class="btn ghost tiny" type="button">👁 Revelar</button>
+          <button id="btnRetryNext" class="btn primary tiny hidden" type="button">Següent →</button>
+          <button id="btnRetryExit" class="btn secondary tiny" type="button" title="Sortir del mode pràctica (Esc)">✕ Sortir</button>
+        </div>
       </section>
 
       <section class="board-block">
@@ -130,12 +165,14 @@
           <span class="strip-name" id="topPlayerName">Negres</span>
           <span class="strip-captured" id="topCaptured"></span>
           <span class="strip-diff" id="topDiff"></span>
+          <span class="strip-clock hidden" id="topClock"></span>
         </div>
 
         <div class="board-section">
-          <div class="eval-bar-wrap" title="Avaluació de Stockfish">
+          <div class="eval-bar-wrap" id="evalBarWrap" title="Avaluació de Stockfish">
             <div class="eval-bar" id="evalBar">
               <div id="evalBarTop" class="eval-bar-top"></div>
+              <div class="eval-bar-midline"></div>
               <div id="evalBarText" class="eval-bar-text">0.0</div>
             </div>
           </div>
@@ -150,6 +187,7 @@
           <span class="strip-name" id="bottomPlayerName">Blanques</span>
           <span class="strip-captured" id="bottomCaptured"></span>
           <span class="strip-diff" id="bottomDiff"></span>
+          <span class="strip-clock hidden" id="bottomClock"></span>
         </div>
       </section>
 
@@ -164,6 +202,7 @@
         <div class="move-card-top">
           <span id="moveBadge" class="move-badge">—</span>
           <span id="moveSanTitle" class="move-san-title">Posició inicial</span>
+          <span id="moveThinkBadge" class="move-think-badge hidden"></span>
           <span id="moveEvalPill" class="eval-pill">0.0</span>
         </div>
         <p id="moveComment" class="move-comment">
@@ -172,7 +211,8 @@
         <div id="bestLineBox" class="best-line hidden"></div>
         <div id="secondLineBox" class="best-line secondary-line hidden"></div>
         <div id="tryBestWrap" class="try-best-wrap hidden">
-          <button id="btnTryBest" class="btn ghost tiny">▶ Provar millor jugada</button>
+          <button id="btnTryBest" class="btn ghost tiny" type="button">▶ Provar millor jugada</button>
+          <button id="btnRetryMove" class="btn secondary tiny hidden" type="button">🎯 Tornar a provar</button>
         </div>
       </section>
 

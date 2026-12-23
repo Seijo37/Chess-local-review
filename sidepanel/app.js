@@ -1,10 +1,12 @@
 import { Chess } from '../vendor/chess.js';
 import { PIECE_SVG_INNER } from './pieces.js';
+import { playSound, setMuted, isMuted } from './sounds.js';
 import {
   StockfishEngine,
   analyzeGame,
   evaluateSingleMove,
   evalEntryToWinWhite,
+  evalEntryToBarPctWhite,
   evalToCpWhite,
   getMaterialInfo,
   uciLineToSan,
@@ -13,25 +15,31 @@ import {
   parsePgnToPositions,
   CLASSIFICATION_META,
   formatEval,
+  formatEvalBarLabel,
+  formatEvalTooltip,
+  formatClockSec,
+  buildAnnotatedPgn,
   cpToWinPct
 } from './analyzer.js';
+import {
+  getCachedReview,
+  saveReviewToCache,
+  listReviewHistory,
+  getHistoryReviewByKey,
+  deleteHistoryEntry,
+  clearReviewHistory
+} from './storage.js';
 
 const FILES = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
 const RANKS = ['8', '7', '6', '5', '4', '3', '2', '1'];
-
-const CAPTURED_GLYPH = {
-  q: '♛',
-  r: '♜',
-  b: '♝',
-  n: '♞',
-  p: '♟'
-};
 
 const PHASE_LABELS = [
   ['opening', 'Obertura'],
   ['middlegame', 'Mig joc'],
   ['endgame', 'Final']
 ];
+
+const RETRY_CLASSIFICATIONS = ['inaccuracy', 'mistake', 'miss', 'blunder'];
 
 const state = {
   engine: new StockfishEngine(),
@@ -49,10 +57,23 @@ const state = {
 
   // Mode variant alternativa (exploració en viu amb Stockfish)
   branch: null,
-  liveAnalysisSeq: 0
+  branchPaused: false,
+  liveAnalysisSeq: 0,
+
+  // Mode pràctica d'errors (Retry Mistakes)
+  retry: null
 };
 
 const $ = (id) => document.getElementById(id);
+
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
 
 function showAlert(msg, type = 'error') {
   const box = $('alertBox');
@@ -75,6 +96,46 @@ function setProgress(visible, label = '', done = 0, total = 0) {
   $('progressCount').textContent = `${done} / ${total}`;
   const pct = total > 0 ? Math.round((done / total) * 100) : 0;
   $('progressFill').style.width = `${pct}%`;
+}
+
+function updateMuteButton() {
+  const btn = $('btnMute');
+  const muted = isMuted();
+  btn.textContent = muted ? '🔇' : '🔊';
+  btn.classList.toggle('muted', muted);
+  btn.title = muted ? 'Activar sons' : 'Silenciar sons';
+  btn.setAttribute('aria-label', btn.title);
+  btn.setAttribute('aria-pressed', String(muted));
+}
+
+function playMoveSound(moveObj, fenAfter) {
+  if (!moveObj || !fenAfter) return;
+  try {
+    const chess = new Chess(fenAfter);
+    if (chess.isCheckmate() || chess.isDraw()) {
+      playSound('gameEnd');
+      return;
+    }
+    if (chess.inCheck()) {
+      playSound('check');
+      return;
+    }
+    if (moveObj.promotion) {
+      playSound('promote');
+      return;
+    }
+    if (moveObj.san?.startsWith('O-O') || moveObj.flags?.includes('k') || moveObj.flags?.includes('q')) {
+      playSound('castle');
+      return;
+    }
+    if (moveObj.captured) {
+      playSound('capture');
+      return;
+    }
+    playSound('move');
+  } catch {
+    playSound('move');
+  }
 }
 
 function squareToCoords(sq, flipped) {
@@ -104,6 +165,46 @@ function coordsToSquare(x, y, flipped) {
 
 function getActivePositionContext() {
   if (!state.review) return null;
+
+  if (state.retry) {
+    const r = state.retry;
+    if (r.tempFlashFen) {
+      return {
+        isBranch: false,
+        isRetry: true,
+        fen: r.tempFlashFen,
+        move: r.tempFlashMove,
+        evalObj: r.prevEvalEntry?.eval || state.review.initialEval,
+        evalEntry: r.prevEvalEntry,
+        cpWhite: r.prevCpWhite
+      };
+    }
+    if (r.solved && r.solvedFen) {
+      const targetMove = state.review.moves[r.targetPly - 1];
+      return {
+        isBranch: false,
+        isRetry: true,
+        fen: r.solvedFen,
+        move: r.solvedMove || targetMove,
+        evalObj: r.prevEvalEntry?.eval || targetMove.eval,
+        evalEntry: r.prevEvalEntry || targetMove.evalEntry,
+        cpWhite: r.prevCpWhite
+      };
+    }
+    if (!r.solved || r.revealed) {
+      const prevPly = r.targetPly - 1;
+      const prevMove = prevPly > 0 ? state.review.moves[prevPly - 1] : null;
+      return {
+        isBranch: false,
+        isRetry: true,
+        fen: r.prevFen,
+        move: prevMove,
+        evalObj: prevPly > 0 ? prevMove.eval : state.review.initialEval,
+        evalEntry: r.prevEvalEntry,
+        cpWhite: r.prevCpWhite
+      };
+    }
+  }
 
   if (state.branch && state.branch.cursor >= 0) {
     const node = state.branch.nodes[state.branch.cursor];
@@ -162,6 +263,12 @@ function renderBoard() {
   const checkedKingSq = findCheckedKingSquare(chess);
   const targetMap = new Map(state.legalTargets.map((m) => [m.to, m]));
 
+  const retryActive = Boolean(state.retry);
+  const retryUnsolved = Boolean(state.retry && !state.retry.solved);
+  const hintSquare = retryUnsolved && state.retry.showHint && state.retry.bestMoveUci
+    ? state.retry.bestMoveUci.slice(0, 2)
+    : null;
+
   const parts = [];
   parts.push(`<defs>
     <marker id="bestArrowHead" markerWidth="6" markerHeight="6" refX="4.5" refY="3" orient="auto">
@@ -194,6 +301,11 @@ function renderBoard() {
       }
 
       parts.push(`<rect x="${col * 40}" y="${row * 40}" width="40" height="40" fill="${fill}" />`);
+
+      // Pista visual de casella d'origen en mode Retry
+      if (hintSquare === sqName) {
+        parts.push(`<rect x="${col * 40 + 2}" y="${row * 40 + 2}" width="36" height="36" rx="4" fill="rgba(247, 198, 49, 0.25)" stroke="#f7c631" stroke-width="3" pointer-events="none" />`);
+      }
 
       // Ressaltat vermell radial si aquest rei està en escac
       if (checkedKingSq === sqName) {
@@ -236,8 +348,16 @@ function renderBoard() {
     }
   }
 
-  // Fletxes de recomanació de Stockfish
-  if (ctx.isBranch) {
+  // Fletxes de recomanació de Stockfish (AMAGADES mentre state.retry && !state.retry.solved)
+  if (retryActive) {
+    if (state.retry.solved && state.retry.revealed && state.retry.bestMoveUci?.length >= 4) {
+      const a = squareToCoords(state.retry.bestMoveUci.slice(0, 2), state.flipped);
+      const b = squareToCoords(state.retry.bestMoveUci.slice(2, 4), state.flipped);
+      parts.push(
+        `<line x1="${a.x + 20}" y1="${a.y + 20}" x2="${b.x + 20}" y2="${b.y + 20}" stroke="#81b64c" stroke-width="5.5" stroke-linecap="round" stroke-opacity="0.92" marker-end="url(#bestArrowHead)" pointer-events="none" />`
+      );
+    }
+  } else if (ctx.isBranch) {
     const nextBest = move.nextBestMoveUci;
     if (nextBest && nextBest.length >= 4) {
       const a = squareToCoords(nextBest.slice(0, 2), state.flipped);
@@ -247,7 +367,7 @@ function renderBoard() {
       );
     }
   } else if (move && move.bestMoveFrom && move.bestMoveTo && move.uci !== move.bestMoveUci &&
-      ['inaccuracy', 'mistake', 'miss', 'blunder'].includes(move.classification)) {
+      RETRY_CLASSIFICATIONS.includes(move.classification)) {
     const a = squareToCoords(move.bestMoveFrom, state.flipped);
     const b = squareToCoords(move.bestMoveTo, state.flipped);
     parts.push(
@@ -256,7 +376,8 @@ function renderBoard() {
   }
 
   // Badge circular de classificació a la cantonada de la casella destí
-  if (move && move.classification && CLASSIFICATION_META[move.classification]) {
+  const hideBadgeInRetry = Boolean(state.retry && (!state.retry.solved || state.retry.revealed));
+  if (!hideBadgeInRetry && move && move.classification && CLASSIFICATION_META[move.classification]) {
     const meta = CLASSIFICATION_META[move.classification];
     const { x, y } = squareToCoords(move.to, state.flipped);
     const bx = Math.min(311, x + 32);
@@ -281,24 +402,89 @@ function renderBoard() {
   svg.innerHTML = parts.join('');
 }
 
+function renderCapturedSvgIcons(pieces, capturedColorPrefix) {
+  if (!pieces || !pieces.length) return '';
+  return pieces.map((p) => {
+    const inner = PIECE_SVG_INNER[`${capturedColorPrefix}${p}`];
+    if (!inner) return '';
+    return `<svg class="cap-piece" viewBox="0 0 45 45" aria-hidden="true">${inner}</svg>`;
+  }).join('');
+}
+
+function getClocksAtContext(ctx) {
+  if (!state.review?.hasClocks) {
+    return { hasClocks: false, whiteSec: null, blackSec: null, activeTurn: null };
+  }
+
+  let refPly = state.currentPly;
+  if (state.retry) {
+    refPly = state.retry.solved && !state.retry.revealed
+      ? state.retry.targetPly
+      : Math.max(0, state.retry.targetPly - 1);
+  } else if (ctx.isBranch && state.branch) {
+    refPly = state.branch.basePly;
+  }
+
+  let whiteSec = state.review.initialClockWhiteSec ?? null;
+  let blackSec = state.review.initialClockBlackSec ?? null;
+
+  for (let i = 0; i < refPly && i < state.review.moves.length; i++) {
+    const m = state.review.moves[i];
+    if (m.clockSec !== null && m.clockSec !== undefined) {
+      if (m.color === 'w') whiteSec = m.clockSec;
+      else blackSec = m.clockSec;
+    }
+  }
+
+  let activeTurn = null;
+  try {
+    activeTurn = new Chess(ctx.fen).turn();
+  } catch {}
+
+  return { hasClocks: true, whiteSec, blackSec, activeTurn };
+}
+
+function applyClockEl(el, hasClocks, sec, isActiveTurn) {
+  if (!hasClocks || sec === null || sec === undefined) {
+    el.classList.add('hidden');
+    el.classList.remove('active', 'low-time');
+    el.textContent = '';
+    return;
+  }
+  const formatted = formatClockSec(sec);
+  if (!formatted) {
+    el.classList.add('hidden');
+    return;
+  }
+  el.textContent = formatted;
+  el.classList.remove('hidden');
+  el.classList.toggle('active', Boolean(isActiveTurn));
+  el.classList.toggle('low-time', sec < 15);
+}
+
 function renderPlayerStrips() {
   const ctx = getActivePositionContext();
   if (!ctx || !state.review) return;
 
   const { white, black } = state.review.summary;
   const mat = getMaterialInfo(ctx.fen);
+  const clocks = getClocksAtContext(ctx);
 
   const whiteData = {
     colorClass: 'white',
     label: white.name + (white.elo ? ` (${white.elo})` : ''),
-    captured: mat.capturedByWhite.map((p) => CAPTURED_GLYPH[p] || '').join(''),
-    diff: mat.diffWhite > 0 ? `+${mat.diffWhite}` : ''
+    capturedHtml: renderCapturedSvgIcons(mat.capturedByWhite, 'b'),
+    diff: mat.diffWhite > 0 ? `+${mat.diffWhite}` : '',
+    clockSec: clocks.whiteSec,
+    isTurn: clocks.activeTurn === 'w'
   };
   const blackData = {
     colorClass: 'black',
     label: black.name + (black.elo ? ` (${black.elo})` : ''),
-    captured: mat.capturedByBlack.map((p) => CAPTURED_GLYPH[p] || '').join(''),
-    diff: mat.diffWhite < 0 ? `+${Math.abs(mat.diffWhite)}` : ''
+    capturedHtml: renderCapturedSvgIcons(mat.capturedByBlack, 'w'),
+    diff: mat.diffWhite < 0 ? `+${Math.abs(mat.diffWhite)}` : '',
+    clockSec: clocks.blackSec,
+    isTurn: clocks.activeTurn === 'b'
   };
 
   const top = state.flipped ? whiteData : blackData;
@@ -306,37 +492,60 @@ function renderPlayerStrips() {
 
   $('topColorDot').className = `strip-color ${top.colorClass}`;
   $('topPlayerName').textContent = top.label;
-  $('topCaptured').textContent = top.captured;
+  $('topCaptured').innerHTML = top.capturedHtml;
   $('topDiff').textContent = top.diff;
+  applyClockEl($('topClock'), clocks.hasClocks, top.clockSec, top.isTurn);
 
   $('bottomColorDot').className = `strip-color ${bottom.colorClass}`;
   $('bottomPlayerName').textContent = bottom.label;
-  $('bottomCaptured').textContent = bottom.captured;
+  $('bottomCaptured').innerHTML = bottom.capturedHtml;
   $('bottomDiff').textContent = bottom.diff;
+  applyClockEl($('bottomClock'), clocks.hasClocks, bottom.clockSec, bottom.isTurn);
+}
+
+function resolveEvalEntryForBar(ctx) {
+  if (ctx.evalEntry) return ctx.evalEntry;
+
+  if (ctx.isBranch && state.branch) {
+    for (let i = state.branch.cursor - 1; i >= 0; i--) {
+      if (state.branch.nodes[i]?.evalEntry) {
+        return state.branch.nodes[i].evalEntry;
+      }
+    }
+    if (state.branch.baseEvalEntry) {
+      return state.branch.baseEvalEntry;
+    }
+  }
+
+  return {
+    eval: ctx.evalObj || { type: 'cp', value: ctx.cpWhite || 0 },
+    isMateTerminal: false,
+    isDrawTerminal: false
+  };
 }
 
 function renderEvalBar() {
   const ctx = getActivePositionContext();
   if (!ctx) return;
 
-  const whitePct = ctx.evalEntry
-    ? evalEntryToWinWhite(ctx.evalEntry)
-    : cpToWinPct(ctx.cpWhite);
-  const blackPct = 100 - whitePct;
+  const entryForBar = resolveEvalEntryForBar(ctx);
+  const whiteBarPct = evalEntryToBarPctWhite(entryForBar);
 
   const barEl = $('evalBar');
   barEl.classList.toggle('flipped', state.flipped);
 
-  // Normal: Negres a dalt, Blanques a baix -> evalBarTop = blackPct
-  // Girat: Blanques a dalt, Negres a baix -> evalBarTop = whitePct
-  const topHeight = state.flipped ? whitePct : blackPct;
-  $('evalBarTop').style.height = `${topHeight.toFixed(1)}%`;
+  // Normal (Blanques a baix): .eval-bar és #ffffff, .eval-bar-top és #403d39 amb height = (100 - whiteBarPct)%
+  // Girat (Negres a baix): .eval-bar.flipped és #403d39, .eval-bar-top és #ffffff amb height = whiteBarPct%
+  const topHeight = state.flipped ? whiteBarPct : (100 - whiteBarPct);
+  $('evalBarTop').style.height = `${topHeight.toFixed(2)}%`;
 
-  const label = ctx.evalObj ? formatEval(ctx.evalObj) : '...';
+  $('evalBarWrap').title = formatEvalTooltip(entryForBar);
+
   const textEl = $('evalBarText');
-  textEl.textContent = label;
+  textEl.textContent = formatEvalBarLabel(entryForBar);
 
-  const whiteAhead = whitePct >= 50;
+  const whiteAhead = whiteBarPct >= 50;
+  // Costat BLANC: baix si normal, dalt si girat. Costat NEGRE: dalt si normal, baix si girat.
   const placeAtBottom = state.flipped ? !whiteAhead : whiteAhead;
   if (placeAtBottom) {
     textEl.style.top = 'auto';
@@ -346,22 +555,22 @@ function renderEvalBar() {
     textEl.style.top = '4px';
   }
 
-  // Contrast net segons si el text cau sobre la zona blanca o grisa fosca
-  const isOverWhite = whiteAhead;
-  textEl.style.color = isOverWhite ? '#302e2b' : '#f5ecdc';
-  textEl.style.textShadow = isOverWhite
-    ? '0 0 3px rgba(255,255,255,0.75)'
-    : '0 0 3px rgba(0,0,0,0.85)';
+  textEl.style.color = whiteAhead ? '#262421' : '#ffffff';
 }
 
 function renderBranchBar() {
   const bar = $('branchBar');
-  if (!state.branch || !state.branch.nodes.length) {
+  if (!state.branch || !state.branch.nodes.length || state.retry) {
     bar.classList.add('hidden');
     return;
   }
 
   bar.classList.remove('hidden');
+
+  const pauseBtn = $('btnBranchPause');
+  pauseBtn.textContent = state.branchPaused ? '▶ Reprendre' : '⏸ Pausar';
+  pauseBtn.classList.toggle('paused', state.branchPaused);
+
   const container = $('branchMoves');
   container.innerHTML = state.branch.nodes.map((n, idx) => {
     const prefix = n.color === 'w' ? `${n.moveNumber}.` : `${n.moveNumber}...`;
@@ -369,12 +578,73 @@ function renderBranchBar() {
     const tag = n.classification && CLASSIFICATION_META[n.classification]
       ? ` <span style="color:${CLASSIFICATION_META[n.classification].color}">${CLASSIFICATION_META[n.classification].short}</span>`
       : '';
-    return `<button class="branch-move-chip ${active}" data-bidx="${idx}">${prefix} ${n.san}${tag}</button>`;
+    return `<button class="branch-move-chip ${active}" data-bidx="${idx}">${prefix} ${escapeHtml(n.san)}${tag}</button>`;
   }).join('');
 
   container.querySelectorAll('.branch-move-chip').forEach((btn) => {
     btn.addEventListener('click', () => jumpToBranchIndex(Number(btn.dataset.bidx)));
   });
+}
+
+function renderRetryBar() {
+  const bar = $('retryBar');
+  if (!state.retry) {
+    bar.classList.add('hidden');
+    bar.classList.remove('solved');
+    return;
+  }
+
+  const r = state.retry;
+  bar.classList.remove('hidden');
+  bar.classList.toggle('solved', Boolean(r.solved));
+
+  const prefix = r.playedMove.color === 'w' ? `${r.playedMove.moveNumber}.` : `${r.playedMove.moveNumber}...`;
+  $('retryTitle').textContent = `🎯 Troba una jugada millor que ${prefix} ${r.playedMove.san}`;
+
+  if (r.queue && r.queue.length > 1) {
+    const remaining = Math.max(0, r.queue.length - r.queueIdx - (r.solved ? 1 : 0));
+    $('retryCounter').textContent = `${r.queueIdx + 1}/${r.queue.length} · ${remaining} restants`;
+  } else {
+    $('retryCounter').textContent = r.attempts > 0 ? `Intents: ${r.attempts}` : '';
+  }
+
+  const fbEl = $('retryFeedback');
+  if (r.feedback) {
+    fbEl.textContent = r.feedback;
+    fbEl.className = `retry-feedback ${r.feedbackType || ''}`.trim();
+  } else {
+    fbEl.className = 'retry-feedback hidden';
+    fbEl.textContent = '';
+  }
+
+  $('btnRetryHint').disabled = Boolean(r.solved || r.showHint || r.checking || r.tempFlashFen);
+  $('btnRetryReveal').disabled = Boolean(r.solved || r.checking || r.tempFlashFen);
+
+  const hasNext = findNextRetryPly() !== null;
+  $('btnRetryNext').classList.toggle('hidden', !r.solved || !hasNext);
+}
+
+function renderMoveThinkBadge(move) {
+  const badge = $('moveThinkBadge');
+  if (!move || move.thinkSec === null || move.thinkSec === undefined) {
+    badge.classList.add('hidden');
+    badge.className = 'move-think-badge hidden';
+    badge.textContent = '';
+    return;
+  }
+
+  const secText = `${Number(move.thinkSec).toFixed(1)}s`;
+  badge.classList.remove('hidden', 'rush', 'time-trouble');
+
+  if (move.timeFlag === 'rush') {
+    badge.textContent = `⚡ ${secText} (precipitada)`;
+    badge.classList.add('rush');
+  } else if (move.timeFlag === 'time_trouble') {
+    badge.textContent = `⏱ ${secText} · apur de temps`;
+    badge.classList.add('time-trouble');
+  } else {
+    badge.textContent = `⏱ ${secText}`;
+  }
 }
 
 function renderMoveCard() {
@@ -385,15 +655,34 @@ function renderMoveCard() {
   const secondBox = $('secondLineBox');
   const tryBestWrap = $('tryBestWrap');
   const tryBestBtn = $('btnTryBest');
+  const retryMoveBtn = $('btnRetryMove');
   secondBox.classList.add('hidden');
   tryBestWrap.classList.add('hidden');
+  retryMoveBtn.classList.add('hidden');
 
-  if (!ctx.isBranch && state.currentPly === 0) {
+  if (state.retry && !state.retry.solved) {
+    const r = state.retry;
+    const prefix = r.playedMove.color === 'w' ? `${r.playedMove.moveNumber}.` : `${r.playedMove.moveNumber}...`;
+    const meta = CLASSIFICATION_META[r.playedMove.classification];
+    $('moveBadge').textContent = '🎯 REBTE';
+    $('moveBadge').style.color = meta ? meta.color : '#f7c631';
+    $('moveBadge').style.background = meta ? meta.bg : 'rgba(247, 198, 49, 0.14)';
+    $('moveBadge').style.borderColor = meta ? meta.color : '#f7c631';
+    $('moveSanTitle').textContent = `Millora ${prefix} ${r.playedMove.san}`;
+    renderMoveThinkBadge(null);
+    $('moveEvalPill').textContent = r.prevEvalEntry?.eval ? formatEval(r.prevEvalEntry.eval) : '—';
+    $('moveComment').textContent = 'Mou una peça al tauler per trobar una jugada millor. La fletxa i la millor línia estan ocultes.';
+    lineBox.classList.add('hidden');
+    return;
+  }
+
+  if (!ctx.isBranch && state.currentPly === 0 && !state.retry) {
     $('moveBadge').textContent = 'INICI';
     $('moveBadge').style.color = '#81b64c';
     $('moveBadge').style.borderColor = '#3d3a36';
     $('moveBadge').style.background = '#21201d';
     $('moveSanTitle').textContent = 'Posició inicial';
+    renderMoveThinkBadge(null);
     $('moveEvalPill').textContent = formatEval(state.review.initialEval);
     $('moveComment').textContent = state.review.openingName
       ? `Obertura detectada: ${state.review.openingName}. Pots moure peces al tauler per provar variants.`
@@ -402,7 +691,33 @@ function renderMoveCard() {
     return;
   }
 
-  const move = ctx.move;
+  if (state.retry?.solved && !state.retry.revealed && state.retry.solvedMove) {
+    const r = state.retry;
+    const sm = r.solvedMove;
+    const prefix = sm.color === 'w' ? `${sm.moveNumber}.` : `${sm.moveNumber}...`;
+    const badge = $('moveBadge');
+    badge.textContent = '✓ Encertat';
+    badge.style.color = '#96bc4b';
+    badge.style.background = 'rgba(150, 188, 75, 0.18)';
+    badge.style.borderColor = '#96bc4b';
+    $('moveSanTitle').textContent = `${prefix} ${sm.san}`;
+    renderMoveThinkBadge(null);
+    $('moveEvalPill').textContent = ctx.evalObj ? formatEval(ctx.evalObj) : '—';
+    $('moveComment').textContent = r.feedback || `Has trobat una jugada molt millor que ${r.playedMove.san}.`;
+    const targetMove = state.review.moves[r.targetPly - 1];
+    if (targetMove?.bestLineSan?.length) {
+      lineBox.textContent = `Millor línia Stockfish: ${targetMove.bestLineSan.join(' ')}`;
+      lineBox.classList.remove('hidden');
+    } else {
+      lineBox.classList.add('hidden');
+    }
+    return;
+  }
+
+  const move = state.retry?.solved
+    ? state.review.moves[state.retry.targetPly - 1]
+    : ctx.move;
+
   const badge = $('moveBadge');
   if (move.classification && CLASSIFICATION_META[move.classification]) {
     const meta = CLASSIFICATION_META[move.classification];
@@ -411,7 +726,9 @@ function renderMoveCard() {
     badge.style.background = meta.bg;
     badge.style.borderColor = meta.color;
   } else {
-    badge.textContent = move.analyzing ? '⏳ Analitzant' : '🌿 Variant';
+    badge.textContent = move.analyzing
+      ? '⏳ Analitzant'
+      : (state.branchPaused && ctx.isBranch ? '⏸ En pausa' : '🌿 Variant');
     badge.style.color = '#81b64c';
     badge.style.background = 'rgba(129, 182, 76, 0.14)';
     badge.style.borderColor = '#81b64c';
@@ -419,12 +736,13 @@ function renderMoveCard() {
 
   const prefix = move.color === 'w' ? `${move.moveNumber}.` : `${move.moveNumber}...`;
   $('moveSanTitle').textContent = `${prefix} ${move.san}`;
+  renderMoveThinkBadge(ctx.isBranch ? null : move);
   $('moveEvalPill').textContent = move.eval
     ? formatEval(move.eval) + (move.liveDepth ? ` (d${move.liveDepth})` : '')
     : '...';
-  $('moveComment').textContent = move.comment || 'Analitzant posició amb Stockfish...';
+  $('moveComment').textContent = move.comment || 'Analitzant posició amb Stockfish 19...';
 
-  if (ctx.isBranch) {
+  if (ctx.isBranch && !state.retry) {
     if (move.nextBestLineSan?.length) {
       lineBox.textContent = `#1 (${formatEval(move.eval)}): ${move.nextBestLineSan.join(' ')}`;
       lineBox.classList.remove('hidden');
@@ -448,10 +766,12 @@ function renderMoveCard() {
     } else {
       lineBox.classList.add('hidden');
     }
-    if (move.bestMoveUci && move.bestSan && move.uci !== move.bestMoveUci &&
-        ['inaccuracy', 'mistake', 'miss', 'blunder'].includes(move.classification)) {
+
+    if (!state.retry && move.bestMoveUci && move.bestSan && move.uci !== move.bestMoveUci &&
+        RETRY_CLASSIFICATIONS.includes(move.classification)) {
       tryBestBtn.textContent = `▶ Provar millor jugada: ${move.bestSan}`;
       tryBestBtn.dataset.action = 'try-best-alt';
+      retryMoveBtn.classList.remove('hidden');
       tryBestWrap.classList.remove('hidden');
     }
   }
@@ -493,18 +813,41 @@ function renderChart() {
   `;
 
   svg.onclick = (e) => {
+    if (state.retry) return;
     const rect = svg.getBoundingClientRect();
     const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-    goToPly(Math.round(ratio * n));
+    const target = Math.round(ratio * n);
+    goToPly(target, { playAudio: target > 0 });
   };
+}
+
+function getRetryCandidates() {
+  if (!state.review) return [];
+  const all = state.review.moves.filter(
+    (m) => RETRY_CLASSIFICATIONS.includes(m.classification) && m.bestMoveUci && m.uci !== m.bestMoveUci
+  );
+
+  const myUser = ($('usernameInput').value || '').trim().toLowerCase();
+  if (myUser) {
+    const wName = (state.review.summary.white.name || '').toLowerCase();
+    const bName = (state.review.summary.black.name || '').toLowerCase();
+    if (myUser === wName && myUser !== bName) {
+      return all.filter((m) => m.color === 'w');
+    }
+    if (myUser === bName && myUser !== wName) {
+      return all.filter((m) => m.color === 'b');
+    }
+  }
+  return all;
 }
 
 function jumpToNextOfClassification(typeKey) {
   if (!state.review) return;
+  if (state.retry) exitRetry({ restorePly: false });
   const matching = state.review.moves.filter((m) => m.classification === typeKey);
   if (!matching.length) return;
   const next = matching.find((m) => m.ply > state.currentPly) || matching[0];
-  goToPly(next.ply);
+  goToPly(next.ply, { playAudio: true });
 }
 
 function renderSummary() {
@@ -562,6 +905,12 @@ function renderSummary() {
   grid.querySelectorAll('.count-chip:not(:disabled)').forEach((btn) => {
     btn.addEventListener('click', () => jumpToNextOfClassification(btn.dataset.ctype));
   });
+
+  // Botó Practicar errors
+  const retryCount = getRetryCandidates().length;
+  const practiceBtn = $('btnPracticeErrors');
+  practiceBtn.textContent = `🎯 Practicar errors (${retryCount})`;
+  practiceBtn.disabled = retryCount === 0;
 }
 
 /**
@@ -579,8 +928,8 @@ function buildMovesTable() {
       if (!m) return `<div></div>`;
       const meta = CLASSIFICATION_META[m.classification];
       return `
-        <button class="move-cell" data-ply="${m.ply}">
-          <span>${m.san}</span>
+        <button class="move-cell" data-ply="${Number(m.ply)}">
+          <span>${escapeHtml(m.san)}</span>
           <span class="move-tag" style="color:${meta.color}">${meta.short}</span>
         </button>
       `;
@@ -597,7 +946,10 @@ function buildMovesTable() {
   container.innerHTML = rows.join('');
   container.scrollTop = 0;
   container.querySelectorAll('.move-cell').forEach((btn) => {
-    btn.addEventListener('click', () => goToPly(Number(btn.dataset.ply)));
+    btn.addEventListener('click', () => {
+      if (state.retry) exitRetry({ restorePly: false });
+      goToPly(Number(btn.dataset.ply), { playAudio: true });
+    });
   });
 }
 
@@ -626,6 +978,13 @@ function updateMovesTableActive() {
 
 function updateNavButtons() {
   if (!state.review) return;
+  if (state.retry) {
+    $('btnFirst').disabled = true;
+    $('btnPrev').disabled = true;
+    $('btnNext').disabled = true;
+    $('btnLast').disabled = true;
+    return;
+  }
   if (state.branch) {
     $('btnFirst').disabled = false;
     $('btnPrev').disabled = false;
@@ -642,6 +1001,7 @@ function updateNavButtons() {
 
 function renderAllViews() {
   renderBranchBar();
+  renderRetryBar();
   renderPlayerStrips();
   renderBoard();
   renderEvalBar();
@@ -671,12 +1031,16 @@ function exitBranch(targetPly = null) {
   renderAllViews();
 }
 
-function goToPly(ply) {
+function goToPly(ply, { playAudio = false } = {}) {
   if (!state.review) return;
   exitBranch(ply);
+  if (playAudio && state.currentPly > 0) {
+    const move = state.review.moves[state.currentPly - 1];
+    if (move) playMoveSound(move, move.fen);
+  }
 }
 
-function jumpToBranchIndex(idx) {
+function jumpToBranchIndex(idx, { playAudio = false } = {}) {
   if (!state.branch) return;
   clearSelection();
   if (idx < 0) {
@@ -684,14 +1048,188 @@ function jumpToBranchIndex(idx) {
     return;
   }
   state.branch.cursor = Math.min(idx, state.branch.nodes.length - 1);
-  renderAllViews();
   const node = state.branch.nodes[state.branch.cursor];
-  if (node && !node.evalEntry && !state.analyzing) {
+  if (playAudio && node) {
+    playMoveSound(node, node.fen);
+  }
+  renderAllViews();
+  if (node && !node.evalEntry && !state.analyzing && !state.branchPaused) {
     analyzeBranchNodeLive(state.branch.cursor);
   }
 }
 
+function clearRetryTimers() {
+  if (state.retry?.flashTimer) {
+    clearTimeout(state.retry.flashTimer);
+    state.retry.flashTimer = null;
+  }
+}
+
+function exitRetry({ restorePly = true } = {}) {
+  if (!state.retry) return;
+  clearRetryTimers();
+  if (state.retry.checking && !state.analyzing) {
+    state.engine.stop();
+    state.engine.aborted = false;
+  }
+  const targetPly = state.retry.targetPly;
+  state.retry = null;
+  clearSelection();
+  if (restorePly) {
+    goToPly(targetPly);
+  } else {
+    renderAllViews();
+  }
+}
+
+function startRetryAtPly(targetPly, queue = null, queueIdx = 0) {
+  if (!state.review || targetPly < 1 || targetPly > state.review.moves.length) return;
+  stopLiveAnalysis();
+  clearRetryTimers();
+  clearSelection();
+  state.branch = null;
+  state.currentPly = targetPly;
+
+  const playedMove = state.review.moves[targetPly - 1];
+  const prevMove = targetPly > 1 ? state.review.moves[targetPly - 2] : null;
+  const prevFen = prevMove ? prevMove.fen : state.review.initialFen;
+  const prevEvalEntry = prevMove ? prevMove.evalEntry : state.review.initialEvalEntry;
+  const prevCpWhite = prevMove ? prevMove.cpWhite : state.review.initialCpWhite;
+
+  state.retry = {
+    targetPly,
+    prevFen,
+    prevEvalEntry,
+    prevCpWhite,
+    playedMove,
+    bestMoveUci: playedMove.bestMoveUci,
+    bestSan: playedMove.bestSan || playedMove.bestMoveUci,
+    attempts: 0,
+    showHint: false,
+    solved: false,
+    revealed: false,
+    solvedFen: null,
+    solvedMove: null,
+    tempFlashFen: null,
+    tempFlashMove: null,
+    checking: false,
+    feedback: '',
+    feedbackType: '',
+    queue,
+    queueIdx,
+    flashTimer: null
+  };
+
+  renderAllViews();
+}
+
+function findNextRetryPly() {
+  if (!state.retry || !state.review) return null;
+  const r = state.retry;
+  if (r.queue && r.queueIdx + 1 < r.queue.length) {
+    return { ply: r.queue[r.queueIdx + 1].ply, queue: r.queue, queueIdx: r.queueIdx + 1 };
+  }
+  const candidates = getRetryCandidates();
+  const next = candidates.find((m) => m.ply > r.targetPly);
+  return next ? { ply: next.ply, queue: null, queueIdx: 0 } : null;
+}
+
+async function handleRetryUserMove(from, to, promotion = undefined) {
+  const r = state.retry;
+  if (!r || r.solved || r.checking || r.tempFlashFen) return;
+
+  const chess = new Chess(r.prevFen);
+  const move = chess.move({ from, to, promotion });
+  if (!move) return;
+
+  clearSelection();
+  const uci = `${move.from}${move.to}${move.promotion || ''}`;
+  const afterFen = chess.fen();
+
+  if (uci === r.bestMoveUci) {
+    r.solved = true;
+    r.solvedFen = afterFen;
+    r.solvedMove = move;
+    r.feedback = `✓ Excel·lent! Has trobat la millor jugada (${r.bestSan}).`;
+    r.feedbackType = 'ok';
+    playSound('correct');
+    renderAllViews();
+    return;
+  }
+
+  // Comprovació ràpida amb la 2a línia ja calculada si coincideix
+  let winLoss = null;
+  const winBefore = r.prevEvalEntry ? evalEntryToWinWhite(r.prevEvalEntry) : cpToWinPct(r.prevCpWhite);
+  const isWhite = r.playedMove.color === 'w';
+
+  if (chess.isCheckmate()) {
+    winLoss = 0;
+  } else if (r.prevEvalEntry?.secondPv?.[0] === uci && r.prevEvalEntry?.secondEval) {
+    const winSecond = evalEntryToWinWhite({ eval: r.prevEvalEntry.secondEval });
+    winLoss = isWhite ? (winBefore - winSecond) : (winSecond - winBefore);
+  }
+
+  if (winLoss === null) {
+    r.checking = true;
+    r.feedback = 'Comprovant jugada amb Stockfish...';
+    r.feedbackType = '';
+    renderRetryBar();
+
+    try {
+      await state.engine.init();
+      const res = await state.engine.analyzeFen(afterFen, 10);
+      if (!state.retry || state.retry !== r) return;
+      r.checking = false;
+
+      if (res && !res.aborted) {
+        const winAfter = evalEntryToWinWhite(res);
+        winLoss = isWhite ? (winBefore - winAfter) : (winAfter - winBefore);
+      } else {
+        winLoss = 99;
+      }
+    } catch {
+      if (!state.retry || state.retry !== r) return;
+      r.checking = false;
+      winLoss = 99;
+    }
+  }
+
+  if (winLoss <= 2.5) {
+    r.solved = true;
+    r.solvedFen = afterFen;
+    r.solvedMove = move;
+    r.feedback = '✓ Bona alternativa! També manté la posició.';
+    r.feedbackType = 'ok';
+    playSound('correct');
+    renderAllViews();
+    return;
+  }
+
+  // Jugada incorrecta: mostra breument 650ms i restaura prevFen
+  r.attempts += 1;
+  r.tempFlashFen = afterFen;
+  r.tempFlashMove = move;
+  r.feedback = `Aquesta jugada no resol el problema (${move.san}). Torna-ho a provar o demana una pista.`;
+  r.feedbackType = 'err';
+  playSound('wrong');
+  renderAllViews();
+
+  clearRetryTimers();
+  r.flashTimer = setTimeout(() => {
+    if (!state.retry || state.retry !== r) return;
+    r.tempFlashFen = null;
+    r.tempFlashMove = null;
+    r.flashTimer = null;
+    renderAllViews();
+  }, 650);
+}
+
 function playUserMove(from, to, promotion = undefined) {
+  if (state.retry) {
+    handleRetryUserMove(from, to, promotion);
+    return;
+  }
+
   const ctx = getActivePositionContext();
   if (!ctx || state.analyzing) return;
 
@@ -706,7 +1244,7 @@ function playUserMove(from, to, promotion = undefined) {
   if (!state.branch) {
     const nextMain = state.review.moves[state.currentPly];
     if (nextMain && nextMain.uci === uci) {
-      goToPly(state.currentPly + 1);
+      goToPly(state.currentPly + 1, { playAudio: true });
       return;
     }
   }
@@ -714,7 +1252,7 @@ function playUserMove(from, to, promotion = undefined) {
   if (state.branch) {
     const nextBranch = state.branch.nodes[state.branch.cursor + 1];
     if (nextBranch && nextBranch.uci === uci) {
-      jumpToBranchIndex(state.branch.cursor + 1);
+      jumpToBranchIndex(state.branch.cursor + 1, { playAudio: true });
       return;
     }
   }
@@ -740,6 +1278,7 @@ function playUserMove(from, to, promotion = undefined) {
   const prevPly = prevNode ? prevNode.ply : state.branch.basePly;
   const newPly = prevPly + 1;
   const moveNumber = Math.floor((newPly - 1) / 2) + 1;
+  const afterFen = chess.fen();
 
   const newNode = {
     ply: newPly,
@@ -752,8 +1291,9 @@ function playUserMove(from, to, promotion = undefined) {
     piece: move.piece,
     captured: move.captured || null,
     promotion: move.promotion || null,
+    flags: move.flags || '',
     prevFen: ctx.fen,
-    fen: chess.fen(),
+    fen: afterFen,
     legalMovesBefore: legalBefore,
     eval: null,
     evalEntry: null,
@@ -763,23 +1303,35 @@ function playUserMove(from, to, promotion = undefined) {
     nextBestLineSan: [],
     nextSecondLineSan: [],
     classification: null,
-    comment: 'Analitzant variant en viu amb Stockfish 19...',
-    analyzing: true
+    comment: state.branchPaused
+      ? 'Motor en pausa. Mou peces lliurement o prem ▶ Reprendre per analitzar.'
+      : 'Analitzant variant en viu amb Stockfish 19...',
+    analyzing: !state.branchPaused
   };
 
   state.branch.nodes.push(newNode);
   state.branch.cursor = state.branch.nodes.length - 1;
+  playMoveSound(move, afterFen);
   renderAllViews();
-  analyzeBranchNodeLive(state.branch.cursor);
+
+  if (!state.branchPaused) {
+    analyzeBranchNodeLive(state.branch.cursor);
+  }
 }
 
 async function analyzeBranchNodeLive(nodeIndex) {
-  if (!state.branch || state.analyzing) return;
+  if (!state.branch || state.analyzing || state.branchPaused) return;
   const node = state.branch.nodes[nodeIndex];
   if (!node) return;
 
+  node.analyzing = true;
+  if (!node.evalEntry) {
+    node.comment = 'Analitzant variant en viu amb Stockfish 19...';
+    if (state.branch.cursor === nodeIndex) renderMoveCard();
+  }
+
   const mySeq = ++state.liveAnalysisSeq;
-  const targetDepth = Math.min(16, Math.max(12, Number($('depthSelect').value) || 12));
+  const targetDepth = Math.min(18, Math.max(12, Number($('branchDepthSelect')?.value) || 12));
 
   const prevEvalEntry = nodeIndex === 0
     ? state.branch.baseEvalEntry
@@ -793,7 +1345,7 @@ async function analyzeBranchNodeLive(nodeIndex) {
 
   const chess = new Chess(node.fen);
   const applyEvalEntry = (entry, depthReached, isFinal) => {
-    if (mySeq !== state.liveAnalysisSeq || !state.branch) return;
+    if (mySeq !== state.liveAnalysisSeq || !state.branch || state.branchPaused) return;
     node.evalEntry = entry;
     node.liveDepth = depthReached;
     node.analyzing = !isFinal;
@@ -911,6 +1463,8 @@ function setupBoardInteraction() {
 
   svg.addEventListener('pointerdown', (e) => {
     if (e.button !== 0 || !state.review || state.analyzing) return;
+    if (state.retry && (state.retry.solved || state.retry.checking || state.retry.tempFlashFen)) return;
+
     const ctx = getActivePositionContext();
     if (!ctx) return;
 
@@ -977,14 +1531,128 @@ function setupBoardInteraction() {
   svg.addEventListener('pointercancel', finishDrag);
 }
 
-async function runAnalysis(pgn) {
+function applyLoadedReview(pgn, review) {
+  state.rawPgn = pgn;
+  state.review = review;
+  state.currentPly = 0;
+  state.branch = null;
+  state.retry = null;
+
+  // Orientació automàtica del tauler si l'usuari desat jugava amb Negres
+  const myUser = ($('usernameInput').value || '').trim().toLowerCase();
+  if (myUser) {
+    const wName = (review.summary.white.name || '').toLowerCase();
+    const bName = (review.summary.black.name || '').toLowerCase();
+    if (bName === myUser && wName !== myUser) {
+      state.flipped = true;
+    } else if (wName === myUser) {
+      state.flipped = false;
+    }
+  }
+
+  $('reviewView').classList.remove('hidden');
+  renderSummary();
+  buildMovesTable();
+  goToPly(0);
+}
+
+async function renderHistoryList() {
+  const listEl = $('historyList');
+  const countLabel = $('historyCountLabel');
+  try {
+    const items = await listReviewHistory();
+    countLabel.textContent = items.length
+      ? `${items.length} partida${items.length === 1 ? '' : 'es'} desades`
+      : 'Cap partida revisada encara';
+    $('btnClearHistory').disabled = items.length === 0;
+
+    if (!items.length) {
+      listEl.innerHTML = `<div class="hint">Analitza una partida per veure-la guardada aquí i recarregar-la a l'instant.</div>`;
+      return;
+    }
+
+    listEl.innerHTML = items.map((item) => {
+      const wAcc = item.whiteAcc !== null && item.whiteAcc !== undefined ? `${Number(item.whiteAcc).toFixed(1)}%` : '—';
+      const bAcc = item.blackAcc !== null && item.blackAcc !== undefined ? `${Number(item.blackAcc).toFixed(1)}%` : '—';
+      const perf = (item.whitePerf || item.blackPerf)
+        ? ` · Elo ${escapeHtml(item.whitePerf || '?')}/${escapeHtml(item.blackPerf || '?')}`
+        : '';
+      const keyEsc = escapeHtml(item.key);
+      return `
+        <div class="history-item" data-hkey="${keyEsc}" role="button" tabindex="0">
+          <div class="history-item-main">
+            <div class="history-item-players">
+              <strong>${escapeHtml(item.white || 'Blanques')}</strong> vs <strong>${escapeHtml(item.black || 'Negres')}</strong> (${escapeHtml(item.result || '*')})
+            </div>
+            <div class="history-item-sub">
+              <span class="acc-pill">${wAcc} / ${bAcc}</span>
+              <span>d${Number(item.depth) || 12}${perf}</span>
+              ${item.openingName ? `<span>· ${escapeHtml(item.openingName)}</span>` : ''}
+            </div>
+          </div>
+          <button class="history-del-btn" data-delkey="${keyEsc}" type="button" title="Esborrar entrada" aria-label="Esborrar entrada">×</button>
+        </div>
+      `;
+    }).join('');
+
+    listEl.querySelectorAll('.history-item').forEach((row) => {
+      const load = async () => {
+        if (state.analyzing) return;
+        const data = await getHistoryReviewByKey(row.dataset.hkey);
+        if (!data) {
+          showAlert('No s\'ha trobat aquesta partida a l\'historial.', 'warn');
+          await renderHistoryList();
+          return;
+        }
+        $('pgnInput').value = data.pgn;
+        applyLoadedReview(data.pgn, data.review);
+        showAlert('⚡ Partida carregada des de l\'historial local.', 'info');
+      };
+      row.addEventListener('click', load);
+      row.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          load();
+        }
+      });
+    });
+
+    listEl.querySelectorAll('.history-del-btn').forEach((btn) => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        await deleteHistoryEntry(btn.dataset.delkey);
+        await renderHistoryList();
+      });
+    });
+  } catch {
+    countLabel.textContent = 'Historial no disponible';
+  }
+}
+
+async function runAnalysis(pgn, forceRecalc = false) {
   if (state.analyzing) return;
   showAlert('');
   stopLiveAnalysis();
+  clearRetryTimers();
   clearSelection();
   state.branch = null;
+  state.retry = null;
 
   const depth = Number($('depthSelect').value) || 12;
+
+  if (!forceRecalc) {
+    try {
+      const cached = await getCachedReview(pgn, depth);
+      if (cached) {
+        applyLoadedReview(pgn, cached);
+        showAlert('⚡ Partida carregada des de la memòria cau local.', 'info');
+        return;
+      }
+    } catch {
+      // Continuem amb anàlisi normal si falla la lectura de catxé
+    }
+  }
+
   state.analyzing = true;
   state.rawPgn = pgn;
   $('reviewView').classList.add('hidden');
@@ -995,26 +1663,13 @@ async function runAnalysis(pgn) {
     const review = await analyzeGame(state.engine, pgn, depth, ({ done, total }) => {
       setProgress(true, `Analitzant a profunditat ${depth}...`, done, total);
     });
-    state.review = review;
-    state.currentPly = 0;
-
-    // Orientació automàtica del tauler si l'usuari desat jugava amb Negres
-    const myUser = ($('usernameInput').value || '').trim().toLowerCase();
-    if (myUser) {
-      const wName = (review.summary.white.name || '').toLowerCase();
-      const bName = (review.summary.black.name || '').toLowerCase();
-      if (bName === myUser && wName !== myUser) {
-        state.flipped = true;
-      } else if (wName === myUser) {
-        state.flipped = false;
-      }
-    }
-
     setProgress(false);
-    $('reviewView').classList.remove('hidden');
-    renderSummary();
-    buildMovesTable();
-    goToPly(0);
+    applyLoadedReview(pgn, review);
+
+    try {
+      await saveReviewToCache(pgn, review);
+      await renderHistoryList();
+    } catch {}
   } catch (err) {
     setProgress(false);
     if (err.message === 'ANALYZE_ABORTED') {
@@ -1033,9 +1688,9 @@ async function handleReadCurrentTab() {
     const resp = await chrome.runtime.sendMessage({ type: 'GET_ACTIVE_CHESS_GAME' });
     if (!resp?.ok) {
       if (resp?.reason === 'not_chess_com') {
-        showAlert('La pestanya activa no és de Chess.com. Obre una partida acabada o usa "Les meves partides" / "PGN manual".', 'warn');
+        showAlert('La pestanya activa no és de Chess.com. Obre una partida acabada o usa "Partides" / "PGN".', 'warn');
       } else if (resp?.reason === 'content_script_missing') {
-        showAlert('Recarrega la pestanya de Chess.com (F5) i torna-ho a intentar, o usa la pestanya "Les meves partides".', 'warn');
+        showAlert('Recarrega la pestanya de Chess.com (F5) i torna-ho a intentar, o usa la pestanya "Partides".', 'warn');
       } else {
         showAlert('No s\'ha pogut llegir la pestanya activa.');
       }
@@ -1070,12 +1725,12 @@ async function handleReadCurrentTab() {
 
     if (resp.usernames?.length) {
       $('usernameInput').value = resp.usernames[0];
-      showAlert('No s\'ha pogut llegir el PGN directe de la pàgina. Clica "Carregar" a "Les meves partides" per agafar-lo via l\'API oficial.', 'info');
+      showAlert('No s\'ha pogut llegir el PGN directe de la pàgina. Clica "Carregar" a "Partides" per agafar-lo via l\'API oficial.', 'info');
       switchTab('tab-api');
       return;
     }
 
-    showAlert('No s\'ha trobat cap PGN llegible. Obre el botó de compartir PGN a Chess.com o usa "Les meves partides".', 'warn');
+    showAlert('No s\'ha trobat cap PGN llegible. Obre el botó de compartir PGN a Chess.com o usa "Partides".', 'warn');
   } catch (err) {
     showAlert(`Error llegint la pestanya: ${err.message || err}`);
   }
@@ -1126,11 +1781,11 @@ async function handleLoadGames() {
       return `
         <button class="game-item" data-idx="${i}">
           <div>
-            <strong>${g.white}</strong> (${g.whiteRating || '?'}) vs <strong>${g.black}</strong> (${g.blackRating || '?'})
+            <strong>${escapeHtml(g.white)}</strong> (${escapeHtml(g.whiteRating || '?')}) vs <strong>${escapeHtml(g.black)}</strong> (${escapeHtml(g.blackRating || '?')})
           </div>
           <div class="game-item-right">
-            <span class="game-item-meta">${g.timeClass}${dateStr ? ` · ${dateStr}` : ''}</span>
-            <span class="res-badge ${outcome.cls}" title="${outcome.title}">${outcome.text}</span>
+            <span class="game-item-meta">${escapeHtml(g.timeClass)}${dateStr ? ` · ${escapeHtml(dateStr)}` : ''}</span>
+            <span class="res-badge ${outcome.cls}" title="${escapeHtml(outcome.title)}">${escapeHtml(outcome.text)}</span>
           </div>
         </button>
       `;
@@ -1154,10 +1809,11 @@ async function handleLoadGames() {
 function switchTab(tabId) {
   document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.dataset.tab === tabId));
   document.querySelectorAll('.tab-panel').forEach((p) => p.classList.toggle('active', p.id === tabId));
+  if (tabId === 'tab-history') renderHistoryList();
 }
 
 function stepPrev() {
-  if (!state.review) return;
+  if (!state.review || state.retry) return;
   if (state.branch) {
     jumpToBranchIndex(state.branch.cursor - 1);
   } else {
@@ -1166,18 +1822,18 @@ function stepPrev() {
 }
 
 function stepNext() {
-  if (!state.review) return;
+  if (!state.review || state.retry) return;
   if (state.branch) {
     if (state.branch.cursor < state.branch.nodes.length - 1) {
-      jumpToBranchIndex(state.branch.cursor + 1);
+      jumpToBranchIndex(state.branch.cursor + 1, { playAudio: true });
     }
   } else {
-    goToPly(state.currentPly + 1);
+    goToPly(state.currentPly + 1, { playAudio: true });
   }
 }
 
 function stepFirst() {
-  if (!state.review) return;
+  if (!state.review || state.retry) return;
   if (state.branch) {
     exitBranch(state.branch.basePly);
   } else {
@@ -1186,18 +1842,42 @@ function stepFirst() {
 }
 
 function stepLast() {
-  if (!state.review) return;
+  if (!state.review || state.retry) return;
   if (state.branch) {
-    jumpToBranchIndex(state.branch.nodes.length - 1);
+    jumpToBranchIndex(state.branch.nodes.length - 1, { playAudio: true });
   } else {
     goToPly(state.review.moves.length);
   }
 }
 
+function downloadPgnFile(text, review) {
+  const safe = (s) => (s || 'player').replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 24);
+  const w = safe(review?.summary?.white?.name);
+  const b = safe(review?.summary?.black?.name);
+  const filename = `chess-review-${w}-vs-${b}.pgn`;
+  const blob = new Blob([text], { type: 'application/x-chess-pgn;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 async function init() {
-  const stored = await chrome.storage.local.get(['depth', 'chessUsername']);
+  const stored = await chrome.storage.local.get(['depth', 'chessUsername', 'soundMuted']);
   if (stored.depth) $('depthSelect').value = String(stored.depth);
   if (stored.chessUsername) $('usernameInput').value = stored.chessUsername;
+  setMuted(Boolean(stored.soundMuted));
+  updateMuteButton();
+
+  $('btnMute').addEventListener('click', async () => {
+    setMuted(!isMuted());
+    updateMuteButton();
+    await chrome.storage.local.set({ soundMuted: isMuted() });
+  });
 
   $('depthSelect').addEventListener('change', async (e) => {
     await chrome.storage.local.set({ depth: Number(e.target.value) });
@@ -1222,14 +1902,91 @@ async function init() {
     runAnalysis(pgn);
   });
 
+  $('btnClearHistory').addEventListener('click', async () => {
+    await clearReviewHistory();
+    await renderHistoryList();
+    showAlert('Historial esborrat.', 'info');
+  });
+
   $('btnStop').addEventListener('click', () => state.engine.stop());
   $('btnFirst').addEventListener('click', stepFirst);
   $('btnPrev').addEventListener('click', stepPrev);
   $('btnNext').addEventListener('click', stepNext);
   $('btnLast').addEventListener('click', stepLast);
 
+  // Controls Variant en viu
+  $('branchDepthSelect').addEventListener('change', () => {
+    if (state.branch && state.branch.cursor >= 0 && !state.branchPaused && !state.analyzing) {
+      stopLiveAnalysis();
+      analyzeBranchNodeLive(state.branch.cursor);
+    }
+  });
+
+  $('btnBranchPause').addEventListener('click', () => {
+    state.branchPaused = !state.branchPaused;
+    if (state.branchPaused) {
+      stopLiveAnalysis();
+      if (state.branch && state.branch.cursor >= 0) {
+        const node = state.branch.nodes[state.branch.cursor];
+        if (node) {
+          node.analyzing = false;
+          if (!node.evalEntry) {
+            node.comment = 'Motor en pausa. Mou peces lliurement o prem ▶ Reprendre per analitzar.';
+          }
+        }
+      }
+      renderAllViews();
+    } else {
+      renderBranchBar();
+      if (state.branch && state.branch.cursor >= 0 && !state.analyzing) {
+        analyzeBranchNodeLive(state.branch.cursor);
+      }
+    }
+  });
+
   $('btnBranchUndo').addEventListener('click', stepPrev);
   $('btnBranchExit').addEventListener('click', () => exitBranch());
+
+  // Controls Retry Mistakes
+  $('btnPracticeErrors').addEventListener('click', () => {
+    const candidates = getRetryCandidates();
+    if (!candidates.length) return;
+    startRetryAtPly(candidates[0].ply, candidates, 0);
+  });
+
+  $('btnRetryMove').addEventListener('click', () => {
+    if (!state.review || state.currentPly < 1) return;
+    startRetryAtPly(state.currentPly, null, 0);
+  });
+
+  $('btnRetryHint').addEventListener('click', () => {
+    if (!state.retry || state.retry.solved) return;
+    state.retry.showHint = true;
+    renderAllViews();
+  });
+
+  $('btnRetryReveal').addEventListener('click', () => {
+    if (!state.retry || state.retry.solved || state.retry.checking) return;
+    clearRetryTimers();
+    state.retry.tempFlashFen = null;
+    state.retry.tempFlashMove = null;
+    state.retry.solved = true;
+    state.retry.revealed = true;
+    state.retry.feedback = `Millor jugada: ${state.retry.bestSan}.`;
+    state.retry.feedbackType = 'ok';
+    renderAllViews();
+  });
+
+  $('btnRetryNext').addEventListener('click', () => {
+    const next = findNextRetryPly();
+    if (next) {
+      startRetryAtPly(next.ply, next.queue, next.queueIdx);
+    } else {
+      exitRetry({ restorePly: true });
+    }
+  });
+
+  $('btnRetryExit').addEventListener('click', () => exitRetry({ restorePly: true }));
 
   $('btnTryBest').addEventListener('click', () => {
     const ctx = getActivePositionContext();
@@ -1254,13 +2011,30 @@ async function init() {
     renderEvalBar();
   });
 
+  $('btnExportPgn').addEventListener('click', async () => {
+    if (!state.review) return;
+    const annotated = buildAnnotatedPgn(state.review);
+    let copied = false;
+    try {
+      await navigator.clipboard.writeText(annotated);
+      copied = true;
+    } catch {}
+    downloadPgnFile(annotated, state.review);
+    showAlert(
+      copied
+        ? 'PGN anotat copiat al porta-retalls i descarregat!'
+        : 'Fitxer PGN anotat descarregat!',
+      'info'
+    );
+  });
+
   $('btnLichess').addEventListener('click', async () => {
     if (!state.rawPgn) return;
     try {
       await navigator.clipboard.writeText(state.rawPgn);
       showAlert('PGN copiat! S\'obre lichess.org/paste per enganxar-lo amb Ctrl+V.', 'info');
     } catch {
-      showAlert('Obre lichess.org/paste i enganxa el PGN des de la pestanya "PGN manual".', 'info');
+      showAlert('Obre lichess.org/paste i enganxa el PGN des de la pestanya "PGN".', 'info');
     }
     chrome.tabs.create({ url: 'https://lichess.org/paste' });
   });
@@ -1273,12 +2047,16 @@ async function init() {
         e.preventDefault();
         clearSelection();
         renderBoard();
+      } else if (state.retry) {
+        e.preventDefault();
+        exitRetry({ restorePly: true });
       } else if (state.branch) {
         e.preventDefault();
         exitBranch();
       }
       return;
     }
+    if (state.retry) return;
     if (e.key === 'ArrowLeft') { e.preventDefault(); stepPrev(); }
     else if (e.key === 'ArrowRight') { e.preventDefault(); stepNext(); }
     else if (e.key === 'Home') { e.preventDefault(); stepFirst(); }
@@ -1286,6 +2064,7 @@ async function init() {
   });
 
   setupBoardInteraction();
+  await renderHistoryList();
 }
 
 init();
